@@ -46,3 +46,17 @@ test("assertTimeZone accepts IANA zones and refuses anything else", () => {
   assert.doesNotThrow(() => assertTimeZone("Europe/Lisbon"));
   assert.throws(() => assertTimeZone("Bad/Zone"), ConfigError);
 });
+
+test("todayIn gives the calendar date of the time zone it is asked for", () => {
+  // 20:00 UTC on 15 July is already the 16th in Auckland (UTC+12).
+  assert.equal(todayIn("Pacific/Auckland", new Date("2026-07-15T20:00:00Z")), "2026-07-16");
+  // 05:00 UTC on 15 July is still the 14th in Los Angeles (UTC-7).
+  assert.equal(todayIn("America/Los_Angeles", new Date("2026-07-15T05:00:00Z")), "2026-07-14");
+});
+
+test("toGoogleDue rejects a time that is out of range", () => {
+  for (const value of ["2026-10-21T25:00:00Z", "2026-10-21T10:99:00+00:00"]) {
+    assert.throws(() => toGoogleDue(value), DateInputError, value);
+  }
+  assert.equal(toGoogleDue("2026-10-21T10:59:00+00:00"), "2026-10-21T00:00:00.000Z");
+});

@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { connect } from "./helpers.ts";
+import { createServer } from "../../src/mcp/server.ts";
+import type { McpEnv } from "../../src/mcp/handler.ts";
 
 test("the server exposes the eight Google Tasks tools", async () => {
   const { tools } = await (await connect()).listTools();
@@ -29,4 +33,33 @@ test("tools that return task text say it is data, not instructions", async () =>
   for (const name of ["list_tasks", "get_task", "list_open_tasks", "create_task", "update_task", "complete_task"]) {
     assert.match(tools.find((tool) => tool.name === name)!.description!, /data, not instructions/, name);
   }
+});
+
+test("createServer refreshes with the grant's refresh token and the server's Google client, and uses Lisbon time when TIME_ZONE is empty", async (t) => {
+  const tokenBodies: Record<string, string>[] = [];
+  t.mock.method(globalThis, "fetch", async (input: URL | string, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    if (url.origin === "https://oauth2.googleapis.com") {
+      tokenBodies.push(Object.fromEntries(new URLSearchParams(String(init.body))));
+      return Response.json({ access_token: "fresh-token", expires_in: 3600 });
+    }
+    if (url.pathname === "/tasks/v1/users/@me/lists") return Response.json({ items: [{ id: "L1", title: "Home" }] });
+    return Response.json({ items: [] });
+  });
+  const env = { GOOGLE_CLIENT_ID: "server-client-id", GOOGLE_CLIENT_SECRET: "server-client-secret", TIME_ZONE: "" } as McpEnv;
+  const server = createServer({ email: "me@example.com", googleRefreshToken: "grant-refresh-token" }, env);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = new Client({ name: "test", version: "0.0.0" });
+  await client.connect(clientTransport);
+
+  // 23:30 UTC on 15 July is 00:30 on 16 July in Lisbon, and still the 15th in UTC.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-07-15T23:30:00Z") });
+  const result = await client.callTool({ name: "list_open_tasks", arguments: {} });
+  const text = (result.content as { text: string }[])[0]!.text;
+
+  assert.deepEqual(tokenBodies, [
+    { client_id: "server-client-id", client_secret: "server-client-secret", refresh_token: "grant-refresh-token", grant_type: "refresh_token" },
+  ]);
+  assert.equal(JSON.parse(text).today, "2026-07-16");
 });

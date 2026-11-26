@@ -47,3 +47,9 @@ test("randomToken returns distinct url-safe tokens", () => {
   assert.match(a, /^[A-Za-z0-9_-]{43}$/);
   assert.notEqual(a, randomToken());
 });
+
+test("unseal rejects a token at the exact moment it expires", async () => {
+  const token = await seal({ a: 1 }, SECRET, "auth", 600, NOW);
+  assert.deepEqual(await unseal(token, SECRET, "auth", NOW + 599_999), { a: 1 });
+  assert.equal(await unseal(token, SECRET, "auth", NOW + 600_000), null);
+});

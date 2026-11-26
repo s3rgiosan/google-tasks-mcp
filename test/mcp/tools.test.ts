@@ -352,3 +352,119 @@ test("a bad TIME_ZONE gives a configuration error from list_open_tasks", async (
   assert.match(text, /TIME_ZONE/);
   assert.equal(seen.length, 0);
 });
+
+test("list_tasks sends the page token it was given and no token on the first request", async () => {
+  const seen = fakeGoogle((req) =>
+    req.url.searchParams.get("pageToken") === "p1"
+      ? json({ items: [{ id: "t2", title: "B", status: "needsAction" }] })
+      : json({ items: [{ id: "t1", title: "A", status: "needsAction" }], nextPageToken: "p1" }),
+  );
+
+  const result = JSON.parse((await call(await connect(), "list_tasks")).text);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0]!.url.searchParams.has("pageToken"), false);
+  assert.equal(seen[0]!.url.searchParams.has("dueMin"), false);
+  assert.equal(seen[1]!.url.searchParams.get("pageToken"), "p1");
+  assert.deepEqual(result.tasks.map((task: { id: string }) => task.id), ["t1", "t2"]);
+});
+
+test("list_open_tasks sends the page token it was given and no token on the first request", async () => {
+  const seen = fakeGoogle((req) => {
+    if (req.url.pathname === LISTS) return json({ items: [{ id: "L1", title: "Home" }] });
+    return req.url.searchParams.get("pageToken") === "p1"
+      ? json({ items: [{ id: "t2", title: "B", status: "needsAction" }] })
+      : json({ items: [{ id: "t1", title: "A", status: "needsAction" }], nextPageToken: "p1" });
+  });
+
+  const result = JSON.parse((await call(await connect(), "list_open_tasks")).text);
+  const taskRequests = seen.filter((req) => req.url.pathname !== LISTS);
+  assert.equal(taskRequests.length, 2);
+  assert.equal(taskRequests[0]!.url.searchParams.has("pageToken"), false);
+  assert.equal(taskRequests[1]!.url.searchParams.get("pageToken"), "p1");
+  assert.deepEqual(result.tasks.map((task: { id: string }) => task.id).sort(), ["t1", "t2"]);
+});
+
+test("create_task without a parent sends no parent parameter", async () => {
+  const seen = fakeGoogle(() => json({ id: "t1", title: "x", status: "needsAction" }));
+
+  await call(await connect(), "create_task", { title: "x" });
+  assert.equal(seen[0]!.url.searchParams.has("parent"), false);
+  assert.equal(seen[0]!.url.search, "");
+});
+
+test("update_task with empty notes sends the empty string to clear them", async () => {
+  const seen = fakeGoogle(() => json({ id: "t1", title: "x", status: "needsAction" }));
+
+  await call(await connect(), "update_task", { task_id: "t1", notes: "" });
+  assert.deepEqual(seen[0]!.body, { notes: "" });
+});
+
+test("list_open_tasks stops paging one list at the request budget", async () => {
+  let taskRequests = 0;
+  const seen = fakeGoogle((req) => {
+    if (req.url.pathname === LISTS) return json({ items: [{ id: "L1", title: "Home" }] });
+    taskRequests++;
+    // Ends the loop in a broken build, so the test fails instead of hanging.
+    return json({ items: [{ id: `t${taskRequests}`, title: "x", status: "needsAction" }], ...(taskRequests < 200 ? { nextPageToken: `p${taskRequests}` } : {}) });
+  });
+
+  const result = JSON.parse((await call(await connect(), "list_open_tasks")).text);
+  assert.ok(seen.length <= 40, `made ${seen.length} requests`);
+  assert.equal(result.truncated, true);
+});
+
+test("list_tasks keeps exactly 300 tasks from 250-task pages and stops after the second page", async () => {
+  let page = 0;
+  const seen = fakeGoogle(() => {
+    page++;
+    return json({ items: Array.from({ length: 250 }, (_, i) => ({ id: `${page}-${i}`, title: "x", status: "needsAction" })), nextPageToken: `p${page}` });
+  });
+
+  const result = JSON.parse((await call(await connect(), "list_tasks")).text);
+  assert.equal(result.tasks.length, 300);
+  assert.equal(result.truncated, true);
+  assert.equal(seen.length, 2);
+});
+
+test("list_task_lists says when the lists page without end", async () => {
+  let page = 0;
+  const seen = fakeGoogle(() => {
+    page++;
+    // Ends the loop in a broken build, so the test fails instead of hanging.
+    return json({ items: [{ id: `L${page}`, title: "list" }], ...(page < 200 ? { nextPageToken: `p${page}` } : {}) });
+  });
+
+  const result = JSON.parse((await call(await connect(), "list_task_lists")).text);
+  assert.equal(result.truncated, true);
+  assert.ok(seen.length <= 40, `made ${seen.length} requests`);
+  assert.equal(result.lists.length, seen.length);
+});
+
+/** One list whose tasks come back in the order given; the result's task titles in output order. */
+async function openTaskTitles(tasks: { title: string; due?: string }[]): Promise<string[]> {
+  fakeGoogle((req) =>
+    req.url.pathname === LISTS
+      ? json({ items: [{ id: "L1", title: "Home" }] })
+      : json({ items: tasks.map((task, i) => ({ id: `t${i}`, status: "needsAction", title: task.title, ...(task.due ? { due: `${task.due}T00:00:00.000Z` } : {}) })) }),
+  );
+  const result = JSON.parse((await call(await connect(), "list_open_tasks")).text);
+  mock.restoreAll();
+  return result.tasks.map((task: { title: string }) => task.title);
+}
+
+test("list_open_tasks sorts tasks with the same due date by title", async () => {
+  const due = "2026-08-01";
+  const expected = ["Alpha", "Bravo", "Charlie"];
+  assert.deepEqual(await openTaskTitles([{ title: "Charlie", due }, { title: "Alpha", due }, { title: "Bravo", due }]), expected);
+  assert.deepEqual(await openTaskTitles([{ title: "Bravo", due }, { title: "Charlie", due }, { title: "Alpha", due }]), expected);
+});
+
+test("list_open_tasks puts undated tasks last, in the same order whatever the input order", async () => {
+  const dated = [{ title: "Dated late", due: "2026-09-01" }, { title: "Dated early", due: "2026-08-01" }];
+  const undated = [{ title: "Undated A" }, { title: "Undated B" }, { title: "Undated C" }];
+  const expected = ["Dated early", "Dated late", "Undated A", "Undated B", "Undated C"];
+
+  assert.deepEqual(await openTaskTitles([undated[2]!, dated[0]!, undated[0]!, undated[1]!, dated[1]!]), expected);
+  assert.deepEqual(await openTaskTitles([dated[1]!, undated[1]!, undated[0]!, dated[0]!, undated[2]!]), expected);
+  assert.deepEqual(await openTaskTitles([undated[0]!, undated[1]!, undated[2]!, dated[0]!, dated[1]!]), expected);
+});

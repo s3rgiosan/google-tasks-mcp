@@ -51,3 +51,31 @@ test("an unexpected error returns a bare JSON-RPC internal error", async (t) => 
   assert.equal(res.status, 500);
   assert.deepEqual(await res.json(), { jsonrpc: "2.0", error: { code: -32603, message: "Internal error" }, id: null });
 });
+
+test("props with an email but no refresh token return 401", async () => {
+  const res = await createMcpHandler(emptyServer).fetch(rpc("tools/list"), env, ctx({ email: "me@example.com" }));
+  assert.equal(res.status, 401);
+});
+
+test("props with a refresh token but no email return 401", async () => {
+  const res = await createMcpHandler(emptyServer).fetch(rpc("tools/list"), env, ctx({ googleRefreshToken: "r" }));
+  assert.equal(res.status, 401);
+});
+
+test("initialize does not start a session", async () => {
+  const res = await createMcpHandler(emptyServer).fetch(
+    rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } }),
+    env,
+    signedIn,
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("Mcp-Session-Id"), null);
+});
+
+test("each request closes its server in the background once", async () => {
+  let waited = 0;
+  const context = { props: { email: "me@example.com", googleRefreshToken: "r" }, waitUntil: () => waited++, passThroughOnException() {} } as unknown as ExecutionContext;
+  const res = await createMcpHandler(emptyServer).fetch(rpc("tools/list"), env, context);
+  assert.equal(res.status, 200);
+  assert.equal(waited, 1);
+});

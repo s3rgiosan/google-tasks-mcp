@@ -88,3 +88,99 @@ test("createAccessTokenProvider refreshes once and reuses the token", async (t) 
   assert.equal(await getToken(), "a1");
   assert.equal(calls, 1);
 });
+
+test("fetchUserInfo reports verified only for the boolean true", async (t) => {
+  const cases: [string, Record<string, unknown>][] = [
+    ["false", { email: "me@example.com", email_verified: false }],
+    ["missing", { email: "me@example.com" }],
+    ['the string "true"', { email: "me@example.com", email_verified: "true" }],
+  ];
+  for (const [name, body] of cases) {
+    t.mock.method(globalThis, "fetch", async () => Response.json(body));
+    assert.deepEqual(await fetchUserInfo("tok"), { email: "me@example.com", verified: false }, name);
+    t.mock.restoreAll();
+  }
+});
+
+test("fetchUserInfo rejects when Google answers with an error status", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ email: "me@example.com", email_verified: true }, { status: 500 }));
+
+  await assert.rejects(fetchUserInfo("tok"), (e: GoogleAuthError) => e instanceof GoogleAuthError && e.code === "userinfo_failed");
+});
+
+test("refreshAccessToken posts the refresh grant with the client credentials", async (t) => {
+  let seen: { url: string; init: RequestInit } | undefined;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    seen = { url: String(url), init };
+    return Response.json({ access_token: "a", expires_in: 3600 });
+  });
+
+  await refreshAccessToken({ ...creds, refreshToken: "rtok" });
+  assert.equal(seen!.url, "https://oauth2.googleapis.com/token");
+  assert.equal(seen!.init.method, "POST");
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(String(seen!.init.body))), {
+    client_id: "cid",
+    client_secret: "secret",
+    refresh_token: "rtok",
+    grant_type: "refresh_token",
+  });
+});
+
+test("a token response without a usable access token is rejected", async (t) => {
+  const bodies: unknown[] = [{ expires_in: 3600 }, { access_token: "a" }, { access_token: 5, expires_in: 3600 }, { access_token: "a", expires_in: "3600" }];
+  for (const body of bodies) {
+    t.mock.method(globalThis, "fetch", async () => Response.json(body));
+    await assert.rejects(
+      refreshAccessToken({ ...creds, refreshToken: "r" }),
+      (e: GoogleAuthError) => e instanceof GoogleAuthError && e.code === "invalid_response",
+      JSON.stringify(body),
+    );
+    t.mock.restoreAll();
+  }
+});
+
+test("createAccessTokenProvider refreshes one minute before the token expires", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return Response.json({ access_token: `a${calls}`, expires_in: 3600 });
+  });
+  const getToken = createAccessTokenProvider({ ...creds, refreshToken: "r" });
+
+  assert.equal(await getToken(), "a1");
+  t.mock.timers.tick(3_539_000);
+  assert.equal(await getToken(), "a1", "still valid 61 seconds before expiry");
+  t.mock.timers.tick(1_000);
+  assert.equal(await getToken(), "a2", "refreshed 60 seconds before expiry");
+  assert.equal(calls, 2);
+});
+
+test("createAccessTokenProvider refreshes again after a token expires", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return Response.json({ access_token: `a${calls}`, expires_in: 3600 });
+  });
+  const getToken = createAccessTokenProvider({ ...creds, refreshToken: "r" });
+
+  assert.equal(await getToken(), "a1");
+  t.mock.timers.tick(3_600_000);
+  assert.equal(await getToken(), "a2");
+  t.mock.timers.tick(3_600_000);
+  assert.equal(await getToken(), "a3");
+});
+
+test("createAccessTokenProvider tries again after a failed refresh", async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return calls === 1 ? Response.json({ error: "temporarily_unavailable" }, { status: 503 }) : Response.json({ access_token: "a2", expires_in: 3600 });
+  });
+  const getToken = createAccessTokenProvider({ ...creds, refreshToken: "r" });
+
+  await assert.rejects(getToken(), GoogleAuthError);
+  assert.equal(await getToken(), "a2");
+  assert.equal(calls, 2);
+});

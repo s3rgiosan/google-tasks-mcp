@@ -3,8 +3,10 @@
  *
  *   BASE_URL=https://gtasks-mcp.<subdomain>.workers.dev npm run test:security
  *
- * The OAuth endpoints allow 10 requests a minute per IP, and one run uses up to 6 on
- * /authorize, so wait a minute between runs. A rate-limited run fails; it never passes.
+ * The OAuth endpoints allow 10 requests a minute per IP, and one run makes 5 requests to
+ * /authorize before the last test. That last test sends more until /authorize answers 429, and
+ * the /token test before it does the same for /token, so every run ends rate limited. Wait a
+ * minute between runs. A rate-limited run fails; it never passes.
  * Not covered, because they need a real Google sign-in: refusing another Google account, and
  * checking the Worker logs for secrets or task text.
  */
@@ -91,7 +93,9 @@ test("authorization requests", async (t) => {
     assert.equal(new URL(res.headers.get("Location")!).searchParams.get("error"), "invalid_request");
   });
 
-  await t.test("an unregistered redirect_uri is refused without a redirect", async () => {
+  // The library's exact-match rule on the client's registered redirect URIs refuses this request
+  // before the Worker's own allowlist check runs. Unit tests cover the Worker's allowlist.
+  await t.test("the library's exact-match rule refuses an unregistered redirect_uri without a redirect", async () => {
     const res = await authorize(authorizeUrl(clientId, { ...s256(), redirect_uri: "https://claude.ai/other" }));
     assert.equal(res.status, 400);
     assert.equal(res.headers.get("Location"), null);
@@ -121,6 +125,13 @@ test("a registration with a redirect URI outside the allowlist is refused before
   assert.equal(((await res.json()) as { error: string }).error, "invalid_redirect_uri");
 });
 
+test("the authorization server metadata allows only the S256 code challenge method", async () => {
+  const res = await fetch(`${BASE}/.well-known/oauth-authorization-server`);
+  assert.equal(res.status, 200);
+  const metadata = (await res.json()) as { code_challenge_methods_supported?: unknown };
+  assert.deepEqual(metadata.code_challenge_methods_supported, ["S256"]);
+});
+
 test("a callback without the flow cookie is refused", async () => {
   const res = await fetch(`${BASE}/callback?code=x&state=y`, { redirect: "manual" });
   assert.equal(res.status, 400);
@@ -130,5 +141,12 @@ test("a callback without the flow cookie is refused", async () => {
 test("/token is rate limited", async () => {
   const statuses: number[] = [];
   for (let i = 0; i < 15; i++) statuses.push((await fetch(`${BASE}/token`, { method: "POST" })).status);
+  assert.ok(statuses.includes(429), `statuses: ${statuses.join(",")}`);
+});
+
+// Keep this test last: it leaves /authorize rate limited for a minute.
+test("/authorize is rate limited", async () => {
+  const statuses: number[] = [];
+  for (let i = 0; i < 15; i++) statuses.push((await fetch(`${BASE}/authorize`, { redirect: "manual" })).status);
   assert.ok(statuses.includes(429), `statuses: ${statuses.join(",")}`);
 });

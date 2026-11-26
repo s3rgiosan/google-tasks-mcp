@@ -56,3 +56,61 @@ test("deleteTask accepts an empty 204", async (t) => {
   t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
   assert.equal(await new TasksClient(async () => "tok").deleteTask("l", "t"), undefined);
 });
+
+/** Replace fetch with a fake that records the URL and init of each call. */
+function recordFetch(t: { mock: { method: (...args: never[]) => unknown } }, body: unknown = {}) {
+  const seen: { url: URL; init: RequestInit }[] = [];
+  (t.mock.method as (obj: object, name: string, impl: unknown) => unknown)(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    seen.push({ url: new URL(String(url)), init });
+    return Response.json(body);
+  });
+  return seen;
+}
+
+test("listTaskLists asks for 100 lists a page and no page token on the first call", async (t) => {
+  const seen = recordFetch(t, { items: [] });
+  const client = new TasksClient(async () => "tok");
+
+  await client.listTaskLists();
+  assert.deepEqual([...seen[0]!.url.searchParams], [["maxResults", "100"]]);
+  await client.listTaskLists("p2");
+  assert.equal(seen[1]!.url.searchParams.get("maxResults"), "100");
+  assert.equal(seen[1]!.url.searchParams.get("pageToken"), "p2");
+});
+
+test("a query leaves out parameters that are undefined", async (t) => {
+  const seen = recordFetch(t, { items: [] });
+  const client = new TasksClient(async () => "tok");
+
+  await client.listTasks("l", { maxResults: 100, pageToken: undefined, dueMin: undefined });
+  await client.insertTask("l", { title: "x" });
+  assert.deepEqual([...seen[0]!.url.searchParams], [["maxResults", "100"]]);
+  assert.equal(seen[1]!.url.search, "");
+});
+
+test("requests with a body send it as JSON, and requests without one do not", async (t) => {
+  const seen = recordFetch(t, { id: "t1" });
+  const client = new TasksClient(async () => "tok");
+
+  await client.insertTask("l", { title: "x" });
+  await client.patchTask("l", "t1", { title: "y" });
+  await client.getTask("l", "t1");
+  const contentType = (index: number) => (seen[index]!.init.headers as Record<string, string>)["Content-Type"];
+  assert.equal(seen[0]!.init.method, "POST");
+  assert.equal(contentType(0), "application/json");
+  assert.equal(seen[1]!.init.method, "PATCH");
+  assert.equal(contentType(1), "application/json");
+  assert.equal(contentType(2), undefined);
+});
+
+test("the client's timeout setting limits how long a request waits", async (t) => {
+  t.mock.method(globalThis, "fetch", (_url: URL, init: RequestInit) =>
+    new Promise((_resolve, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason))),
+  );
+  const noAnswerInTime = new Promise((_resolve, reject) => setTimeout(() => reject(new Error("the request waited longer than 1 second")), 1000).unref());
+
+  await assert.rejects(
+    Promise.race([new TasksClient(async () => "tok", { timeoutMs: 20 }).getTask("l", "t"), noAnswerInTime]),
+    (e: Error) => e.name === "TimeoutError",
+  );
+});

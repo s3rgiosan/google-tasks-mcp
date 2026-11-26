@@ -42,3 +42,31 @@ test("isAllowedOrigin accepts only the listed origins, exactly", () => {
   }
   assert.equal(isAllowedOrigin("http://localhost:6274", parseList("loopback")), true);
 });
+
+test("'loopback' does not accept https on a loopback host", () => {
+  const local = parseList("loopback");
+  assert.equal(isAllowedRedirectUri("https://localhost:1/x", local), false);
+  assert.equal(isAllowedOrigin("https://localhost:1", local), false);
+  assert.equal(isAllowedRedirectUri("https://127.0.0.1:1/x", local), false);
+});
+
+test("'loopback' accepts the IPv6 loopback address", () => {
+  const local = parseList("loopback");
+  assert.equal(isAllowedRedirectUri("http://[::1]:1/x", local), true);
+  assert.equal(isAllowedOrigin("http://[::1]:1", local), true);
+});
+
+test("a loopback origin is refused unless 'loopback' is listed", () => {
+  const origins = parseList("https://claude.ai");
+  assert.equal(isAllowedOrigin("http://localhost:6274", origins), false);
+  assert.equal(isAllowedOrigin("http://127.0.0.1:6274", origins), false);
+  assert.equal(isAllowedOrigin("http://[::1]:6274", origins), false);
+});
+
+test("'loopback' refuses a URL with credentials", () => {
+  const local = parseList("loopback");
+  for (const uri of ["http://u:p@localhost:80/x", "http://u@localhost:80/x", "http://:p@localhost:80/x"]) {
+    assert.equal(isAllowedRedirectUri(uri, local), false, uri);
+    assert.equal(isAllowedOrigin(uri, local), false, uri);
+  }
+});

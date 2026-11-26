@@ -28,6 +28,7 @@ class FakeAuthorizationError extends Error {
     readonly description: string,
     readonly redirectUri?: string,
     readonly state?: string,
+    readonly issuer?: string,
   ) {
     super(description);
   }
@@ -368,4 +369,155 @@ test("GET /callback keeps the earlier grants when the new grant can't be created
   const res = await handler.fetch(callback(cookie, `code=gcode&state=${state}`), env);
   assert.equal(new URL(res.headers.get("Location")!).searchParams.get("error"), "server_error");
   assert.deepEqual(revoked, []);
+});
+
+const XSS = "<img src=x onerror=alert(1)>";
+
+test("POST /authorize with approve sets the flow cookie for 600 seconds with a value", async () => {
+  const { env } = fixture();
+  const handler = createAuthHandler(() => google());
+  const { nonce, cookie } = await startConsent(handler, env);
+
+  const res = await handler.fetch(decide(cookie, nonce, "approve"), env);
+  assert.match(res.headers.get("Set-Cookie")!, /^__Host-gtasks_auth=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/);
+});
+
+test("the consent page escapes the client name", async () => {
+  const { env } = fixture({ lookup: async () => ({ clientId: "client-1", clientName: XSS, redirectUris: [CLAUDE_CALLBACK] }) as never });
+  const res = await createAuthHandler(() => google()).fetch(new Request(`${BASE}/authorize`), env);
+  const html = await res.text();
+  assert.match(html, /&lt;img/);
+  assert.doesNotMatch(html, /<img/);
+});
+
+test("the consent page escapes the client ID", async () => {
+  const { env } = fixture({
+    parse: async () => authRequest({ clientId: XSS }),
+    lookup: async () => ({ clientId: XSS, clientName: "Claude", redirectUris: [CLAUDE_CALLBACK] }) as never,
+  });
+  const res = await createAuthHandler(() => google()).fetch(new Request(`${BASE}/authorize`), env);
+  const html = await res.text();
+  assert.match(html, /&lt;img/);
+  assert.doesNotMatch(html, /<img/);
+});
+
+test("the Not allowed page escapes the email", async () => {
+  const { env } = fixture();
+  const handler = createAuthHandler(() => google({ fetchUserInfo: async () => ({ email: XSS, verified: true }) }));
+  const { state, cookie } = await startGoogle(handler, env);
+
+  const res = await handler.fetch(callback(cookie, `code=gcode&state=${state}`), env);
+  assert.equal(res.status, 403);
+  const html = await res.text();
+  assert.match(html, /&lt;img/);
+  assert.doesNotMatch(html, /<img/);
+});
+
+test("GET /callback grants only the tasks scope when the request also asks for others", async () => {
+  const { env, completed } = fixture({ parse: async () => authRequest({ scope: ["tasks", "admin"] }) });
+  const handler = createAuthHandler(() => google());
+  const { state, cookie } = await startGoogle(handler, env);
+
+  await handler.fetch(callback(cookie, `code=gcode&state=${state}`), env);
+  assert.deepEqual((completed[0] as { scope: string[] }).scope, ["tasks"]);
+});
+
+test("GET /callback refuses every account when ALLOWED_EMAIL is empty", async () => {
+  const { env, completed } = fixture();
+  env.ALLOWED_EMAIL = "";
+  const handler = createAuthHandler(() => google({ fetchUserInfo: async () => ({ email: " ", verified: true }) }));
+  const { state, cookie } = await startGoogle(handler, env);
+
+  const res = await handler.fetch(callback(cookie, `code=gcode&state=${state}`), env);
+  assert.equal(res.status, 403);
+  assert.equal(completed.length, 0);
+});
+
+test("the Session expired page clears the flow cookie", async () => {
+  const { env } = fixture();
+  const res = await createAuthHandler(() => google()).fetch(decide(null, "forged", "approve"), env);
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /Session expired/);
+  assert.match(res.headers.get("Set-Cookie")!, /Max-Age=0/);
+});
+
+test("GET /authorize never shows the message of an error that is not from the library", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const message = "internal detail 4711";
+  const { env } = fixture({
+    parse: async () => {
+      throw Object.assign(new Error(message), { code: "invalid_request", description: message, redirectUri: CLAUDE_CALLBACK });
+    },
+  });
+  const res = await createAuthHandler(() => google()).fetch(new Request(`${BASE}/authorize`), env);
+  assert.equal(res.status, 400);
+  assert.equal(res.headers.get("Location"), null);
+  assert.doesNotMatch(await res.text(), /internal detail/);
+});
+
+test("GET /authorize passes the issuer of a library error back in iss", async () => {
+  const { env } = fixture({
+    parse: async () => {
+      throw new FakeAuthorizationError("invalid_request", "plain not allowed", CLAUDE_CALLBACK, "client-state", "https://worker.test");
+    },
+  });
+  const res = await createAuthHandler(() => google()).fetch(new Request(`${BASE}/authorize`), env);
+  assert.equal(res.status, 302);
+  assert.equal(new URL(res.headers.get("Location")!).searchParams.get("iss"), "https://worker.test");
+});
+
+test("POST /authorize refuses a nonce that is a file with 400, not a crash", async () => {
+  const { env } = fixture();
+  const handler = createAuthHandler(() => google());
+  const { cookie } = await startConsent(handler, env);
+  const form = new FormData();
+  form.set("nonce", new File(["x"], "nonce.txt"));
+  form.set("decision", "approve");
+
+  const res = await handler.fetch(new Request(`${BASE}/authorize`, { method: "POST", headers: { Cookie: `${AUTH_COOKIE}=${cookie}` }, body: form }), env);
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /Session expired/);
+});
+
+test("GET /callback without a code returns 400 and completes nothing", async () => {
+  const { env, completed } = fixture();
+  let exchanged = 0;
+  const handler = createAuthHandler(() =>
+    google({
+      exchangeCode: async () => {
+        exchanged++;
+        return { access_token: "ga", expires_in: 3600, refresh_token: "grefresh" };
+      },
+    }),
+  );
+  const { state, cookie } = await startGoogle(handler, env);
+
+  const res = await handler.fetch(callback(cookie, `state=${state}`), env);
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /did not return an authorization code/);
+  assert.equal(exchanged, 0);
+  assert.equal(completed.length, 0);
+});
+
+test("GET /callback stores the client name in the grant metadata", async () => {
+  const { env, completed } = fixture();
+  const handler = createAuthHandler(() => google());
+  const { state, cookie } = await startGoogle(handler, env);
+
+  await handler.fetch(callback(cookie, `code=gcode&state=${state}`), env);
+  assert.deepEqual((completed[0] as { metadata: unknown }).metadata, { clientName: "Claude" });
+});
+
+test("GET /authorize refuses a client the library does not know", async () => {
+  const { env } = fixture({ parse: async () => authRequest({ clientId: "unregistered" }) });
+  const res = await createAuthHandler(() => google()).fetch(new Request(`${BASE}/authorize`), env);
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /Unknown client/);
+});
+
+test("GET / names the /mcp connector URL", async () => {
+  const { env } = fixture();
+  const res = await createAuthHandler(() => google()).fetch(new Request(`${BASE}/`), env);
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /https:\/\/worker\.test\/mcp/);
 });
