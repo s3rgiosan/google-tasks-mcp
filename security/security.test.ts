@@ -110,11 +110,15 @@ test("authorization requests", async (t) => {
   });
 });
 
-test("a client registered with a redirect outside claude.ai and claude.com is refused", async () => {
-  const clientId = await register("https://evil.example/callback");
-  const res = await authorize(authorizeUrl(clientId, { ...s256(), redirect_uri: "https://evil.example/callback" }));
+test("a registration with a redirect URI outside the allowlist is refused before it is stored", async () => {
+  const res = await fetch(`${BASE}/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://evil.example/callback"] }),
+  });
+  notRateLimited(res);
   assert.equal(res.status, 400);
-  assert.match(await res.text(), /Redirect not allowed/);
+  assert.equal(((await res.json()) as { error: string }).error, "invalid_redirect_uri");
 });
 
 test("a callback without the flow cookie is refused", async () => {

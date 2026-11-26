@@ -2,20 +2,27 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { guard, type GuardEnv } from "../src/guard.ts";
 
-const passed = () => Promise.resolve(new Response("passed"));
+const passed = (_forwarded?: Request) => Promise.resolve(new Response("passed"));
 
-function env(allow = true): GuardEnv & { keys: string[] } {
+function env(allow = true, overrides: Partial<GuardEnv> = {}): GuardEnv & { keys: string[] } {
   const keys: string[] = [];
   return {
     keys,
     ALLOWED_ORIGINS: "https://claude.ai,https://claude.com",
+    ALLOWED_REDIRECT_URIS: "https://claude.ai/api/mcp/auth_callback",
+    ALLOW_DCR: "true",
     AUTH_RATE_LIMITER: {
       limit: async ({ key }: { key: string }) => {
         keys.push(key);
         return { success: allow };
       },
     },
+    ...overrides,
   };
+}
+
+function register(body: string): Request {
+  return new Request("https://worker.test/register", { method: "POST", headers: { "Content-Type": "application/json" }, body });
 }
 
 function req(path: string, headers: Record<string, string> = {}): Request {
@@ -62,4 +69,28 @@ test("guard does not rate limit /mcp or /callback", async () => {
     assert.equal(await (await guard(req(path), e, passed)).text(), "passed", path);
     assert.deepEqual(e.keys, []);
   }
+});
+
+test("guard lets a registration through when every redirect URI is allowed", async () => {
+  const body = JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] });
+  const res = await guard(register(body), env(), async (forwarded) => new Response(await forwarded.text()));
+  assert.equal(await res.text(), body, "the library still gets the whole body");
+});
+
+test("guard refuses a registration with any redirect URI that isn't allowed", async () => {
+  for (const uris of [["https://evil.example/cb"], ["https://claude.ai/api/mcp/auth_callback", "https://evil.example/cb"], []]) {
+    const res = await guard(register(JSON.stringify({ redirect_uris: uris })), env(), passed);
+    assert.equal(res.status, 400, JSON.stringify(uris));
+    assert.equal(((await res.json()) as { error: string }).error, "invalid_redirect_uri");
+  }
+});
+
+test("guard refuses a registration that isn't JSON", async () => {
+  const res = await guard(register("not json"), env(), passed);
+  assert.equal(res.status, 400);
+});
+
+test("guard answers 404 on /register when ALLOW_DCR is false", async () => {
+  const res = await guard(register(JSON.stringify({ redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] })), env(true, { ALLOW_DCR: "false" }), passed);
+  assert.equal(res.status, 404);
 });

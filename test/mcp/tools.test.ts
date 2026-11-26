@@ -50,6 +50,18 @@ test("list_tasks stops at 300 tasks and says so", async () => {
   assert.equal(result.truncated, true);
 });
 
+test("list_tasks stops at the Google request budget when pages come back sparse", async () => {
+  let page = 0;
+  const seen = fakeGoogle(() => {
+    page++;
+    return json({ items: [{ id: `t${page}`, title: "x", status: "needsAction" }], nextPageToken: `p${page}` });
+  });
+
+  const result = JSON.parse((await call(await connect(), "list_tasks")).text);
+  assert.equal(result.truncated, true);
+  assert.ok(seen.length <= 40, `made ${seen.length} requests`);
+});
+
 test("get_task returns one compact task", async () => {
   fakeGoogle(() => json({ id: "t1", title: "A", notes: "n", parent: "p", status: "completed", completed: "2026-07-01T10:00:00.000Z", kind: "tasks#task" }));
 

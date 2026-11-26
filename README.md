@@ -47,7 +47,9 @@ Claude ──MCP (Streamable HTTP, OAuth 2.1)──▶ Worker ──Google acces
 - Errors: Google's JSON error message or `HTTP <status>`, never a raw body. Anything unexpected gives a generic message; detail stays in the Worker log.
 - HTML pages: escaped output, CSP `default-src 'none'`, `X-Frame-Options: DENY`, `no-store`.
 
-Known limit: the Free plan allows 1,000 KV writes a day, and each `/register` writes one. A flood of registrations can stop token refresh until 00:00 UTC. No data is exposed.
+- `/register` (DCR) stores only clients whose redirect URIs are all allowed. `ALLOW_DCR: "false"` turns it off; clients then use Client ID Metadata Documents, which write nothing to KV.
+
+Known limit while DCR is on: the Free plan allows 1,000 KV writes a day, and each registration writes one. A flood of registrations with Claude's callback URL can stop token refresh until 00:00 UTC. No data is exposed. Turning DCR off closes it.
 
 ## Development
 

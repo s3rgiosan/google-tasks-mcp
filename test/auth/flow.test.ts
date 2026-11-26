@@ -39,7 +39,9 @@ interface Fixture {
   revoked: string[];
 }
 
-function fixture(options: { parse?: () => Promise<AuthRequest>; grants?: { id: string }[][] } = {}): Fixture {
+function fixture(
+  options: { parse?: () => Promise<AuthRequest>; grants?: { id: string }[][]; lookup?: () => Promise<never> } = {},
+): Fixture {
   const completed: unknown[] = [];
   const revoked: string[] = [];
   const env: AuthEnv = {
@@ -50,8 +52,10 @@ function fixture(options: { parse?: () => Promise<AuthRequest>; grants?: { id: s
     SESSION_SECRET: "test-secret-with-enough-entropy-0123456789",
     OAUTH_PROVIDER: {
       parseAuthRequest: options.parse ?? (async () => authRequest()),
-      lookupClient: async (clientId: string) =>
-        clientId === "client-1" ? ({ clientId, clientName: "Claude", redirectUris: [CLAUDE_CALLBACK] } as never) : null,
+      lookupClient:
+        options.lookup ??
+        (async (clientId: string) =>
+          clientId === "client-1" ? ({ clientId, clientName: "Claude", redirectUris: [CLAUDE_CALLBACK] } as never) : null),
       completeAuthorization: async (opts: unknown) => {
         completed.push(opts);
         return { redirectTo: `${CLAUDE_CALLBACK}?code=issued&state=client-state` };
@@ -311,4 +315,37 @@ test("unknown paths return 404 and /health returns ok", async () => {
   const handler = createAuthHandler(() => google());
   assert.equal((await handler.fetch(new Request(`${BASE}/nope`), env)).status, 404);
   assert.equal(await (await handler.fetch(new Request(`${BASE}/health`), env)).text(), "ok");
+});
+
+test("GET /authorize renders a page when the client lookup fails", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { env } = fixture({
+    lookup: async () => {
+      throw new Error("CIMD fetch failed: secret detail");
+    },
+  });
+  const res = await createAuthHandler(() => google()).fetch(new Request(`${BASE}/authorize`), env);
+  assert.equal(res.status, 400);
+  assert.doesNotMatch(await res.text(), /secret detail/);
+});
+
+test("POST /authorize with a body that isn't a form is refused", async () => {
+  const { env } = fixture();
+  const res = await createAuthHandler(() => google()).fetch(
+    new Request(`${BASE}/authorize`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }),
+    env,
+  );
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /Session expired/);
+});
+
+test("a SESSION_SECRET that is too short gives a setup error page, not a crash", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { env } = fixture();
+  env.SESSION_SECRET = "short";
+  const res = await createAuthHandler(() => google()).fetch(new Request(`${BASE}/authorize`), env);
+  assert.equal(res.status, 500);
+  const html = await res.text();
+  assert.match(html, /Something went wrong/);
+  assert.doesNotMatch(html, /SESSION_SECRET/);
 });

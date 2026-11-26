@@ -69,3 +69,4 @@ Connect → consent page → **Approve** → Google sign-in. Set up on claude.ai
 | Sign-in expired every ~7 days | The Google app is still in Testing (step 1.3). |
 | `redirect_uri_mismatch` from Google | This environment's `/callback` URL isn't in the Google client's redirect URIs. |
 | 429 Too many requests | Rate limit on the OAuth endpoints. Wait a minute. |
+| Connecting fails after setting `ALLOW_DCR` to `"false"` | Claude registered through DCR. Set it back to `"true"` and redeploy. |

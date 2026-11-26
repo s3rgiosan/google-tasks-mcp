@@ -73,11 +73,13 @@ export function registerTools(server: McpServer, tasks: TasksClient, options: To
         };
         const found: Task[] = [];
         let pageToken: string | undefined;
+        let requests = 0;
         do {
+          requests++;
           const page = await tasks.listTasks(list_id, { ...query, pageToken });
           found.push(...(page.items ?? []));
           pageToken = page.nextPageToken;
-        } while (pageToken && found.length < MAX_TASKS);
+        } while (pageToken && found.length < MAX_TASKS && requests < MAX_GOOGLE_REQUESTS);
         const truncated = pageToken !== undefined || found.length > MAX_TASKS;
         return ok({ tasks: found.slice(0, MAX_TASKS).map(compactTask), ...(truncated ? { truncated: true } : {}) });
       }),

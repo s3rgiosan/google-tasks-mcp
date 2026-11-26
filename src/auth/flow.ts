@@ -71,25 +71,35 @@ function defaultGoogle(env: AuthEnv): GoogleSignIn {
 export function createAuthHandler(makeGoogle: (env: AuthEnv) => GoogleSignIn = defaultGoogle) {
   return {
     async fetch(request: Request, env: AuthEnv): Promise<Response> {
-      const url = new URL(request.url);
-      switch (`${request.method} ${url.pathname}`) {
-        case "GET /authorize":
-          return showConsent(request, env);
-        case "POST /authorize":
-          return decide(request, env);
-        case "GET /callback":
-          return handleCallback(request, env, makeGoogle(env));
-        case "GET /health":
-          return new Response("ok", { headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
-        case "GET /":
-          return htmlPage(
-            `<h1>Google Tasks MCP server</h1><p>Add <code>${escapeHtml(new URL("/mcp", url).toString())}</code> as a custom connector in Claude.</p>`,
-          );
-        default:
-          return htmlPage("<h1>Not found</h1>", 404);
+      try {
+        return await route(request, env, makeGoogle);
+      } catch (error) {
+        // For example, a SESSION_SECRET that is too short. Detail stays in the Worker log.
+        console.error("Auth request failed", error);
+        return htmlPage("<h1>Something went wrong</h1><p>Start the connection again from Claude.</p>", 500, { "Set-Cookie": CLEAR_COOKIE });
       }
     },
   };
+}
+
+async function route(request: Request, env: AuthEnv, makeGoogle: (env: AuthEnv) => GoogleSignIn): Promise<Response> {
+  const url = new URL(request.url);
+  switch (`${request.method} ${url.pathname}`) {
+    case "GET /authorize":
+      return showConsent(request, env);
+    case "POST /authorize":
+      return decide(request, env);
+    case "GET /callback":
+      return handleCallback(request, env, makeGoogle(env));
+    case "GET /health":
+      return new Response("ok", { headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
+    case "GET /":
+      return htmlPage(
+        `<h1>Google Tasks MCP server</h1><p>Add <code>${escapeHtml(new URL("/mcp", url).toString())}</code> as a custom connector in Claude.</p>`,
+      );
+    default:
+      return htmlPage("<h1>Not found</h1>", 404);
+  }
 }
 
 export default createAuthHandler();
@@ -114,7 +124,12 @@ async function showConsent(request: Request, env: AuthEnv): Promise<Response> {
   if (!authRequest.codeChallenge) {
     return htmlPage("<h1>Invalid request</h1><p>PKCE is required: send code_challenge with code_challenge_method=S256.</p>", 400);
   }
-  const client = await env.OAUTH_PROVIDER.lookupClient(authRequest.clientId);
+  let client: Awaited<ReturnType<AuthEnv["OAUTH_PROVIDER"]["lookupClient"]>>;
+  try {
+    client = await env.OAUTH_PROVIDER.lookupClient(authRequest.clientId);
+  } catch (error) {
+    return authorizeError(error, allowedUris);
+  }
   if (!client) return htmlPage("<h1>Unknown client</h1><p>This request came from an unregistered client.</p>", 400);
 
   const state: FlowState = { stage: "consent", authRequest, clientName: client.clientName || authRequest.clientId, nonce: randomToken() };
@@ -167,7 +182,12 @@ function isAuthorizationError(error: unknown): error is Error & AuthorizationErr
 }
 
 async function decide(request: Request, env: AuthEnv): Promise<Response> {
-  const form = await request.formData();
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return expired();
+  }
   const nonce = form.get("nonce");
   const state = await readFlow(request, env, "consent");
   if (!state || typeof nonce !== "string" || !safeEqual(nonce, state.nonce)) return expired();

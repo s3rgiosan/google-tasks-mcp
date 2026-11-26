@@ -2,11 +2,15 @@
  * Checks that run before OAuthProvider sees a request, so they also cover the endpoints the
  * library answers itself (/token, /register).
  */
-import { isAllowedOrigin, parseList } from "./lib/hosts.js";
+import { isAllowedOrigin, isAllowedRedirectUri, parseList } from "./lib/hosts.js";
 
 export interface GuardEnv {
   /** Comma-separated origins (such as https://claude.ai) whose browser may call /mcp. */
   ALLOWED_ORIGINS: string;
+  /** Comma-separated redirect URIs that MCP clients may use, matched exactly. */
+  ALLOWED_REDIRECT_URIS: string;
+  /** "false" turns Dynamic Client Registration off; clients then use Client ID Metadata Documents. */
+  ALLOW_DCR: string;
   /** Workers Rate Limit binding for the OAuth endpoints. */
   AUTH_RATE_LIMITER: Pick<RateLimit, "limit">;
 }
@@ -14,7 +18,7 @@ export interface GuardEnv {
 /** Endpoints anyone can reach without a token. */
 const RATE_LIMITED_PATHS = new Set(["/authorize", "/token", "/register"]);
 
-export async function guard(request: Request, env: GuardEnv, next: () => Promise<Response>): Promise<Response> {
+export async function guard(request: Request, env: GuardEnv, next: (request: Request) => Promise<Response>): Promise<Response> {
   const { pathname } = new URL(request.url);
 
   // OAuthProvider sends every path that starts with /mcp to the MCP handler. Only /mcp is real.
@@ -30,11 +34,43 @@ export async function guard(request: Request, env: GuardEnv, next: () => Promise
     }
   }
 
+  if (pathname === "/register" && !isDcrEnabled(env)) {
+    return new Response("Not found", { status: 404 });
+  }
+
   if (RATE_LIMITED_PATHS.has(pathname)) {
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
     const { success } = await env.AUTH_RATE_LIMITER.limit({ key: `${ip} ${pathname}` });
     if (!success) return new Response("Too many requests", { status: 429, headers: { "Retry-After": "60" } });
   }
 
-  return next();
+  // Each registration is a KV write, so only clients that could finish a sign-in get one.
+  if (pathname === "/register" && request.method === "POST") {
+    const refusal = await checkRegistration(request, parseList(env.ALLOWED_REDIRECT_URIS));
+    if (refusal) return refusal;
+  }
+
+  return next(request);
+}
+
+export function isDcrEnabled(env: Pick<GuardEnv, "ALLOW_DCR">): boolean {
+  return env.ALLOW_DCR?.trim().toLowerCase() !== "false";
+}
+
+/** A 400 when the registration names a redirect URI outside the allowlist, else null. */
+async function checkRegistration(request: Request, allowedUris: string[]): Promise<Response | null> {
+  let uris: unknown;
+  try {
+    // A clone, so the library still reads the original body.
+    uris = ((await request.clone().json()) as { redirect_uris?: unknown }).redirect_uris;
+  } catch {
+    return registrationError("invalid_client_metadata", "The body must be JSON client metadata.");
+  }
+  const allAllowed =
+    Array.isArray(uris) && uris.length > 0 && uris.every((uri) => typeof uri === "string" && isAllowedRedirectUri(uri, allowedUris));
+  return allAllowed ? null : registrationError("invalid_redirect_uri", "This server only registers clients with approved redirect URIs.");
+}
+
+function registrationError(error: string, description: string): Response {
+  return Response.json({ error, error_description: description }, { status: 400 });
 }

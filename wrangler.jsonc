@@ -33,6 +33,9 @@
     "ALLOWED_REDIRECT_URIS": "https://claude.ai/api/mcp/auth_callback",
     // Browser origins that may call /mcp. Requests with no Origin pass.
     "ALLOWED_ORIGINS": "https://claude.ai,https://claude.com",
+    // Dynamic Client Registration. Each registration is a KV write (Free plan: 1,000 a day).
+    // Set to "false" once Claude is known to connect with a Client ID Metadata Document.
+    "ALLOW_DCR": "true",
     // Time zone for "today" and "overdue".
     "TIME_ZONE": "Europe/Lisbon"
   }
