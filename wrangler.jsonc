@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gtasks-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": [
+    // The MCP SDK uses a few Node-compatible APIs.
+    "nodejs_compat",
+    // workers-oauth-provider needs it to fetch Client ID Metadata Documents safely.
+    "global_fetch_strictly_public"
+  ],
+  "observability": { "enabled": true },
+  "dev": { "port": 8788 }
+}
