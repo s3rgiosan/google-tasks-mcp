@@ -10,5 +10,32 @@
     "global_fetch_strictly_public"
   ],
   "observability": { "enabled": true },
-  "dev": { "port": 8788 }
+  "dev": { "port": 8788 },
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV",
+      // Create with: npx wrangler kv namespace create OAUTH_KV
+      "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+    }
+  ],
+  "ratelimits": [
+    {
+      // /authorize, /token and /register, per client IP and path.
+      "name": "AUTH_RATE_LIMITER",
+      // Any integer unique within the Cloudflare account.
+      "namespace_id": "1001",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ],
+  "vars": {
+    // Hosts MCP clients may redirect to after authorization, matched exactly.
+    // For local tools like MCP Inspector, add localhost,127.0.0.1 in .dev.vars.
+    "ALLOWED_REDIRECT_HOSTS": "claude.ai,claude.com",
+    // Hosts whose browser Origin may call /mcp. Requests with no Origin pass.
+    "ALLOWED_ORIGIN_HOSTS": "claude.ai,claude.com",
+    // Time zone for "today" and "overdue".
+    "TIME_ZONE": "Europe/Lisbon"
+  }
+  // Secrets (npx wrangler secret put <NAME>, or .dev.vars locally):
+  //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ALLOWED_EMAIL, SESSION_SECRET
 }
