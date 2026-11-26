@@ -2,11 +2,11 @@
  * Checks that run before OAuthProvider sees a request, so they also cover the endpoints the
  * library answers itself (/token, /register).
  */
-import { isAllowedUrl, parseHosts } from "./lib/hosts.js";
+import { isAllowedOrigin, parseList } from "./lib/hosts.js";
 
 export interface GuardEnv {
-  /** Comma-separated hosts whose browser Origin may call /mcp. */
-  ALLOWED_ORIGIN_HOSTS: string;
+  /** Comma-separated origins (such as https://claude.ai) whose browser may call /mcp. */
+  ALLOWED_ORIGINS: string;
   /** Workers Rate Limit binding for the OAuth endpoints. */
   AUTH_RATE_LIMITER: Pick<RateLimit, "limit">;
 }
@@ -25,7 +25,7 @@ export async function guard(request: Request, env: GuardEnv, next: () => Promise
   if (pathname === "/mcp") {
     // Claude calls /mcp from its servers, with no Origin. A web page on another site sends one.
     const origin = request.headers.get("Origin");
-    if (origin !== null && !isAllowedUrl(origin, parseHosts(env.ALLOWED_ORIGIN_HOSTS))) {
+    if (origin !== null && !isAllowedOrigin(origin, parseList(env.ALLOWED_ORIGINS))) {
       return new Response("Origin not allowed", { status: 403 });
     }
   }

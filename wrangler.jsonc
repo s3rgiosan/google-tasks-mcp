@@ -28,11 +28,11 @@
     }
   ],
   "vars": {
-    // Hosts MCP clients may redirect to after authorization, matched exactly.
-    // For local tools like MCP Inspector, add localhost,127.0.0.1 in .dev.vars.
-    "ALLOWED_REDIRECT_HOSTS": "claude.ai,claude.com",
-    // Hosts whose browser Origin may call /mcp. Requests with no Origin pass.
-    "ALLOWED_ORIGIN_HOSTS": "claude.ai,claude.com",
+    // Redirect URIs MCP clients may use after authorization, matched exactly. Claude's
+    // documented callback only. For local tools like MCP Inspector, add "loopback" in .dev.vars.
+    "ALLOWED_REDIRECT_URIS": "https://claude.ai/api/mcp/auth_callback",
+    // Browser origins that may call /mcp. Requests with no Origin pass.
+    "ALLOWED_ORIGINS": "https://claude.ai,https://claude.com",
     // Time zone for "today" and "overdue".
     "TIME_ZONE": "Europe/Lisbon"
   }

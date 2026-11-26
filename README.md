@@ -40,8 +40,8 @@ Claude ──MCP (Streamable HTTP, OAuth 2.1)──▶ Worker ──Google acces
 ## Security
 
 - PKCE S256 required from every client. The library alone requires it only from public clients.
-- Redirect hosts: exactly `claude.ai` and `claude.com`. Loopback only through `.dev.vars`, for local tools.
-- `/mcp` refuses a browser `Origin` outside `ALLOWED_ORIGIN_HOSTS`; no `Origin` passes (Claude calls from its servers). Other `/mcp*` paths: 404.
+- Redirect URIs: exactly Claude's callback URLs (`ALLOWED_REDIRECT_URIS`). Loopback only through `.dev.vars`, for local tools.
+- `/mcp` refuses a browser `Origin` outside `ALLOWED_ORIGINS`; no `Origin` passes (Claude calls from its servers). Other `/mcp*` paths: 404.
 - `/authorize`, `/token`, `/register`: 10 requests a minute per IP and path (`AUTH_RATE_LIMITER`).
 - Google calls: 10 s timeout, redirects refused, so the bearer token never follows one.
 - Errors: Google's JSON error message or `HTTP <status>`, never a raw body. Anything unexpected gives a generic message; detail stays in the Worker log.

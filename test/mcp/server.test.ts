@@ -26,7 +26,7 @@ test("annotations mark reads, writes and the one destructive tool", async () => 
 
 test("tools that return task text say it is data, not instructions", async () => {
   const { tools } = await (await connect()).listTools();
-  for (const name of ["list_tasks", "get_task", "list_open_tasks"]) {
+  for (const name of ["list_tasks", "get_task", "list_open_tasks", "create_task", "update_task", "complete_task"]) {
     assert.match(tools.find((tool) => tool.name === name)!.description!, /data, not instructions/, name);
   }
 });

@@ -39,14 +39,14 @@ interface Fixture {
   revoked: string[];
 }
 
-function fixture(options: { parse?: () => Promise<AuthRequest>; grants?: { id: string }[] } = {}): Fixture {
+function fixture(options: { parse?: () => Promise<AuthRequest>; grants?: { id: string }[][] } = {}): Fixture {
   const completed: unknown[] = [];
   const revoked: string[] = [];
   const env: AuthEnv = {
     GOOGLE_CLIENT_ID: "gid",
     GOOGLE_CLIENT_SECRET: "gsecret",
     ALLOWED_EMAIL: "me@example.com",
-    ALLOWED_REDIRECT_HOSTS: "claude.ai,claude.com",
+    ALLOWED_REDIRECT_URIS: `${CLAUDE_CALLBACK},https://claude.com/api/mcp/auth_callback`,
     SESSION_SECRET: "test-secret-with-enough-entropy-0123456789",
     OAUTH_PROVIDER: {
       parseAuthRequest: options.parse ?? (async () => authRequest()),
@@ -56,7 +56,14 @@ function fixture(options: { parse?: () => Promise<AuthRequest>; grants?: { id: s
         completed.push(opts);
         return { redirectTo: `${CLAUDE_CALLBACK}?code=issued&state=client-state` };
       },
-      listUserGrants: async () => ({ items: (options.grants ?? []) as never[] }),
+      // Pages of grants; the cursor is the next page's index.
+      listUserGrants: async (userId: string, listOptions?: { cursor?: string }) => {
+        assert.equal(userId, "owner");
+        const pages = options.grants ?? [[]];
+        const index = Number(listOptions?.cursor ?? "0");
+        const next = index + 1 < pages.length ? String(index + 1) : undefined;
+        return { items: (pages[index] ?? []) as never[], ...(next ? { cursor: next } : {}) };
+      },
       revokeGrant: async (grantId: string) => {
         revoked.push(grantId);
       },
@@ -115,6 +122,7 @@ test("GET /authorize shows a consent page naming the client and sets the sealed 
   const html = await res.text();
   assert.match(html, /Connect Google Tasks\?/);
   assert.match(html, /<strong>Claude<\/strong>/);
+  assert.match(html, /<code>client-1<\/code>/, "the raw client ID is shown");
   assert.match(res.headers.get("Set-Cookie")!, /^__Host-gtasks_auth=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/);
 });
 
@@ -126,7 +134,7 @@ test("GET /authorize refuses a request without PKCE", async () => {
 });
 
 test("GET /authorize refuses a redirect outside the allowed hosts", async () => {
-  const { env } = fixture({ parse: async () => authRequest({ redirectUri: "https://evil.example/cb" }) });
+  const { env } = fixture({ parse: async () => authRequest({ redirectUri: "https://claude.ai/some/other/path" }) });
   const res = await createAuthHandler(() => google()).fetch(new Request(`${BASE}/authorize`), env);
   assert.equal(res.status, 400);
   assert.match(await res.text(), /Redirect not allowed/);
@@ -211,7 +219,7 @@ test("POST /authorize refuses a cookie from the Google step", async () => {
 });
 
 test("GET /callback completes the authorization for the allowed account", async () => {
-  const { env, completed, revoked } = fixture({ grants: [{ id: "old-1" }, { id: "old-2" }] });
+  const { env, completed, revoked } = fixture({ grants: [[{ id: "old-1" }], [{ id: "old-2" }]] });
   const handler = createAuthHandler(() => google());
   const { state, cookie } = await startGoogle(handler, env);
 
@@ -219,9 +227,10 @@ test("GET /callback completes the authorization for the allowed account", async 
   assert.equal(res.status, 302);
   assert.equal(res.headers.get("Location"), `${CLAUDE_CALLBACK}?code=issued&state=client-state`);
   assert.match(res.headers.get("Set-Cookie")!, /Max-Age=0/);
-  assert.deepEqual(revoked, ["old-1", "old-2"]);
+  assert.deepEqual(revoked, ["old-1", "old-2"], "every page of earlier grants is revoked");
   const options = completed[0] as { userId: string; scope: string[]; props: unknown };
-  assert.equal(options.userId, "me@example.com");
+  // An opaque user ID: the library puts it in plaintext in codes, tokens and KV keys.
+  assert.equal(options.userId, "owner");
   assert.deepEqual(options.scope, ["tasks"]);
   assert.deepEqual(options.props, { email: "me@example.com", googleRefreshToken: "grefresh" });
 });
@@ -236,23 +245,25 @@ test("GET /callback refuses a state that doesn't match the cookie", async () => 
   assert.equal(completed.length, 0);
 });
 
-test("GET /callback refuses another Google account", async () => {
-  const { env, completed } = fixture();
+test("GET /callback refuses another Google account and keeps the owner's grants", async () => {
+  const { env, completed, revoked } = fixture({ grants: [[{ id: "owner-grant" }]] });
   const handler = createAuthHandler(() => google({ fetchUserInfo: async () => ({ email: "other@example.com", verified: true }) }));
   const { state, cookie } = await startGoogle(handler, env);
 
   const res = await handler.fetch(callback(cookie, `code=gcode&state=${state}`), env);
   assert.equal(res.status, 403);
   assert.equal(completed.length, 0);
+  assert.deepEqual(revoked, []);
 });
 
-test("GET /callback refuses an unverified email", async () => {
-  const { env, completed } = fixture();
+test("GET /callback refuses an unverified email and keeps the owner's grants", async () => {
+  const { env, completed, revoked } = fixture({ grants: [[{ id: "owner-grant" }]] });
   const handler = createAuthHandler(() => google({ fetchUserInfo: async () => ({ email: "me@example.com", verified: false }) }));
   const { state, cookie } = await startGoogle(handler, env);
 
   assert.equal((await handler.fetch(callback(cookie, `code=gcode&state=${state}`), env)).status, 403);
   assert.equal(completed.length, 0);
+  assert.deepEqual(revoked, []);
 });
 
 test("GET /callback passes a Google error back to the client as access_denied", async () => {

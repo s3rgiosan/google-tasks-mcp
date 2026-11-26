@@ -60,7 +60,7 @@ Connect → consent page → **Approve** → Google sign-in. Set up on claude.ai
 
 | Symptom | Fix |
 |---|---|
-| "Redirect not allowed" | The client's callback host isn't in `ALLOWED_REDIRECT_HOSTS`. Add it only if you recognize it, then redeploy. |
+| "Redirect not allowed" | The client's callback URL isn't in `ALLOWED_REDIRECT_URIS`. The page shows it. Add it only if you recognize it, then redeploy. |
 | "Not allowed" after Google sign-in | Signed in with an account other than `ALLOWED_EMAIL`. |
 | "No refresh token" | Remove the app at <https://myaccount.google.com/permissions>, connect again. |
 | "Session expired" | The flow took over 10 minutes, or cookies are blocked. Start again from Claude. |

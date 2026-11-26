@@ -25,8 +25,8 @@ test("list_tasks asks for open tasks in the default list, with inclusive due fil
   const params = seen[0]!.url.searchParams;
   assert.equal(seen[0]!.url.pathname, "/tasks/v1/lists/%40default/tasks");
   assert.equal(params.get("showCompleted"), "false");
-  assert.equal(params.get("dueMin"), "2026-07-01T00:00:00.000Z");
-  assert.equal(params.get("dueMax"), "2026-07-17T00:00:00.000Z");
+  assert.equal(params.get("dueMin"), "2026-06-30T12:00:00.000Z");
+  assert.equal(params.get("dueMax"), "2026-07-16T12:00:00.000Z");
   assert.deepEqual(JSON.parse(text), { tasks: [{ id: "t1", title: "A", due: "2026-07-16", status: "needsAction" }] });
 });
 
@@ -193,8 +193,23 @@ test("list_open_tasks passes inclusive due filters and asks only for open tasks"
   await call(await connect(), "list_open_tasks", { due_after: "2026-07-01", due_before: "2026-07-16" });
   const params = seen[1]!.url.searchParams;
   assert.equal(params.get("showCompleted"), "false");
-  assert.equal(params.get("dueMin"), "2026-07-01T00:00:00.000Z");
-  assert.equal(params.get("dueMax"), "2026-07-17T00:00:00.000Z");
+  assert.equal(params.get("dueMin"), "2026-06-30T12:00:00.000Z");
+  assert.equal(params.get("dueMax"), "2026-07-16T12:00:00.000Z");
+});
+
+test("due filters give the same tasks whether Google's bounds are inclusive or exclusive", async () => {
+  const due = ["2026-06-30", "2026-07-01", "2026-07-16", "2026-07-17"].map((d) => ({ id: d, title: d, due: `${d}T00:00:00.000Z`, status: "needsAction" }));
+  for (const inclusive of [true, false]) {
+    fakeGoogle((req) => {
+      const min = req.url.searchParams.get("dueMin")!;
+      const max = req.url.searchParams.get("dueMax")!;
+      const items = due.filter((t) => (inclusive ? t.due >= min && t.due <= max : t.due > min && t.due < max));
+      return json({ items });
+    });
+    const { text } = await call(await connect(), "list_tasks", { due_after: "2026-07-01", due_before: "2026-07-16" });
+    assert.deepEqual(JSON.parse(text).tasks.map((t: { id: string }) => t.id), ["2026-07-01", "2026-07-16"], `inclusive=${inclusive}`);
+    mock.restoreAll();
+  }
 });
 
 test("list_open_tasks keeps the earliest-due tasks when it has to cut", async () => {

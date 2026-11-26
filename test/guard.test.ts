@@ -8,7 +8,7 @@ function env(allow = true): GuardEnv & { keys: string[] } {
   const keys: string[] = [];
   return {
     keys,
-    ALLOWED_ORIGIN_HOSTS: "claude.ai,claude.com",
+    ALLOWED_ORIGINS: "https://claude.ai,https://claude.com",
     AUTH_RATE_LIMITER: {
       limit: async ({ key }: { key: string }) => {
         keys.push(key);
@@ -31,7 +31,7 @@ test("guard lets /mcp through from claude.ai", async () => {
 });
 
 test("guard refuses /mcp from another origin with 403", async () => {
-  for (const origin of ["https://evil.example", "https://sub.claude.ai", "null"]) {
+  for (const origin of ["https://evil.example", "https://sub.claude.ai", "https://claude.ai:8443", "null"]) {
     assert.equal((await guard(req("/mcp", { Origin: origin }), env(), passed)).status, 403, origin);
   }
 });

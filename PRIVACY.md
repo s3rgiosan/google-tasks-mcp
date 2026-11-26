@@ -11,7 +11,7 @@ google-tasks-mcp is a personal tool. It lets Claude read and manage the Google T
 
 ## What it stores
 
-- In Cloudflare Workers KV, encrypted inside the OAuth grant: the Google refresh token and the email address. Used only to get short-lived access tokens for the Google Tasks API.
+- In Cloudflare Workers KV, encrypted inside the OAuth grant: the Google refresh token and the email address. Used only to get short-lived access tokens for the Google Tasks API. Grants, codes and tokens name the user with the fixed ID `owner`, never the email.
 - Registered MCP clients (name and redirect URIs), as the OAuth library requires.
 - During sign-in only, an encrypted cookie in your browser that expires after 10 minutes.
 

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Task, TaskList, TasksClient } from "../google/tasks.js";
-import { dayAfter, toGoogleDue, todayIn } from "../lib/dates.js";
+import { dueBounds, toGoogleDue, todayIn } from "../lib/dates.js";
 import { compactTask, fail, ok, run } from "./format.js";
 
 /** Most tasks one list call returns, to keep responses small. */
@@ -32,14 +32,6 @@ const taskId = z.string().min(1).describe("Task ID, from list_tasks, list_open_t
 const dueDate = z.string().describe("Due date as YYYY-MM-DD in the user's calendar. Google Tasks keeps the date only.");
 const dueAfter = z.string().optional().describe("Only tasks due on or after this date (YYYY-MM-DD).");
 const dueBefore = z.string().optional().describe("Only tasks due on or before this date (YYYY-MM-DD).");
-
-/** Google's dueMin/dueMax for inclusive YYYY-MM-DD bounds. dueMax is exclusive, so it is the next day. */
-function dueRange(after?: string, before?: string) {
-  return {
-    dueMin: after === undefined ? undefined : toGoogleDue(after),
-    dueMax: before === undefined ? undefined : dayAfter(before),
-  };
-}
 
 export function registerTools(server: McpServer, tasks: TasksClient, options: ToolOptions): void {
   server.registerTool(
@@ -77,7 +69,7 @@ export function registerTools(server: McpServer, tasks: TasksClient, options: To
           showCompleted: show_completed,
           // Tasks completed in Google's own apps are hidden, and only come back with showHidden.
           showHidden: show_completed,
-          ...dueRange(due_after, due_before),
+          ...dueBounds(due_after, due_before),
         };
         const found: Task[] = [];
         let pageToken: string | undefined;
@@ -108,7 +100,7 @@ export function registerTools(server: McpServer, tasks: TasksClient, options: To
       title: "Create task",
       description:
         "Create a task, or a subtask with parent_id. It shows in Google Calendar's Tasks panel. " +
-        "Due dates have no time of day; for a specific time, create a calendar event.",
+        `Due dates have no time of day; for a specific time, create a calendar event. Returns the task. ${DATA_NOTE}`,
       inputSchema: {
         title: z.string().min(1).describe("Task title."),
         notes: z.string().optional().describe("Details."),
@@ -131,7 +123,8 @@ export function registerTools(server: McpServer, tasks: TasksClient, options: To
       title: "Update task",
       description:
         "Change a task's title, notes or due date. Only the fields passed change. " +
-        "notes '' clears the notes; due_date null removes the due date. To mark a task done, use complete_task.",
+        "notes '' clears the notes; due_date null removes the due date. To mark a task done, use complete_task. " +
+        `Returns the task. ${DATA_NOTE}`,
       inputSchema: {
         task_id: taskId,
         list_id: listId,
@@ -156,7 +149,7 @@ export function registerTools(server: McpServer, tasks: TasksClient, options: To
     "complete_task",
     {
       title: "Complete task",
-      description: "Mark a task done, or pass completed: false to reopen it.",
+      description: `Mark a task done, or pass completed: false to reopen it. Returns the task. ${DATA_NOTE}`,
       inputSchema: {
         task_id: taskId,
         list_id: listId,
@@ -205,7 +198,7 @@ export function registerTools(server: McpServer, tasks: TasksClient, options: To
     ({ due_after, due_before }) =>
       run(async () => {
         const today = todayIn(options.timeZone, options.now());
-        const query = { maxResults: 100, showCompleted: false, ...dueRange(due_after, due_before) };
+        const query = { maxResults: 100, showCompleted: false, ...dueBounds(due_after, due_before) };
         const budget = { remaining: MAX_GOOGLE_REQUESTS };
         const { lists, truncated: listsCut } = await allTaskLists(tasks, budget);
 

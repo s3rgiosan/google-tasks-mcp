@@ -5,5 +5,5 @@ ALLOWED_EMAIL=you@example.com
 # 32+ random characters, e.g. `openssl rand -base64 32`
 SESSION_SECRET=replace-with-32-or-more-random-characters
 # Optional: let local tools such as MCP Inspector connect.
-# ALLOWED_REDIRECT_HOSTS=claude.ai,claude.com,localhost,127.0.0.1
-# ALLOWED_ORIGIN_HOSTS=claude.ai,claude.com,localhost,127.0.0.1
+# ALLOWED_REDIRECT_URIS=https://claude.ai/api/mcp/auth_callback,loopback
+# ALLOWED_ORIGINS=https://claude.ai,https://claude.com,loopback

@@ -14,7 +14,7 @@
 import type { AuthRequest, OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { readCookie, cookieHeader } from "../lib/cookies.js";
 import { randomToken, safeEqual, seal, unseal } from "../lib/crypto.js";
-import { isAllowedUrl, parseHosts } from "../lib/hosts.js";
+import { isAllowedRedirectUri, parseList } from "../lib/hosts.js";
 import { escapeHtml, htmlPage } from "../lib/html.js";
 import { buildAuthUrl, exchangeCode, fetchUserInfo, type TokenResponse } from "../google/oauth.js";
 
@@ -22,6 +22,11 @@ export const AUTH_COOKIE = "__Host-gtasks_auth";
 const COOKIE_PURPOSE = "authorize";
 const FLOW_TTL_SECONDS = 600;
 const CLEAR_COOKIE = cookieHeader(AUTH_COOKIE, "", 0);
+/**
+ * The one user's ID in the library. The library puts it in plaintext in authorization codes,
+ * tokens and KV keys, so it carries no personal data; the email stays in the encrypted props.
+ */
+const USER_ID = "owner";
 
 export interface AuthEnv {
   OAUTH_PROVIDER: Pick<OAuthHelpers, "parseAuthRequest" | "lookupClient" | "completeAuthorization" | "listUserGrants" | "revokeGrant">;
@@ -29,8 +34,8 @@ export interface AuthEnv {
   GOOGLE_CLIENT_SECRET: string;
   /** The one Google account that may authorize. */
   ALLOWED_EMAIL: string;
-  /** Comma-separated hosts that MCP clients may redirect to. */
-  ALLOWED_REDIRECT_HOSTS: string;
+  /** Comma-separated redirect URIs that MCP clients may use, matched exactly. */
+  ALLOWED_REDIRECT_URIS: string;
   /** Key material for the flow cookie, at least 32 characters. */
   SESSION_SECRET: string;
 }
@@ -90,15 +95,15 @@ export function createAuthHandler(makeGoogle: (env: AuthEnv) => GoogleSignIn = d
 export default createAuthHandler();
 
 async function showConsent(request: Request, env: AuthEnv): Promise<Response> {
-  const allowedHosts = parseHosts(env.ALLOWED_REDIRECT_HOSTS);
+  const allowedUris = parseList(env.ALLOWED_REDIRECT_URIS);
   let authRequest: AuthRequest;
   try {
     authRequest = await env.OAUTH_PROVIDER.parseAuthRequest(request);
   } catch (error) {
-    return authorizeError(error, allowedHosts);
+    return authorizeError(error, allowedUris);
   }
 
-  if (!isAllowedUrl(authRequest.redirectUri, allowedHosts)) {
+  if (!isAllowedRedirectUri(authRequest.redirectUri, allowedUris)) {
     return htmlPage(
       `<h1>Redirect not allowed</h1><p>This server only returns authorizations to approved MCP clients. ` +
         `<code>${escapeHtml(authRequest.redirectUri)}</code> is not one of them.</p>`,
@@ -117,6 +122,7 @@ async function showConsent(request: Request, env: AuthEnv): Promise<Response> {
   return htmlPage(
     `<h1>Connect Google Tasks?</h1>` +
       `<p><strong>${escapeHtml(state.clientName)}</strong> wants to read and edit your Google Tasks.</p>` +
+      `<p>Client ID: <code>${escapeHtml(authRequest.clientId)}</code></p>` +
       `<p>After you approve, you sign in with Google, and access goes back to <code>${escapeHtml(new URL(authRequest.redirectUri).host)}</code>.</p>` +
       `<p>If you didn't just try to connect this, click Deny.</p>` +
       `<form method="post" action="/authorize" class="row">` +
@@ -130,13 +136,13 @@ async function showConsent(request: Request, env: AuthEnv): Promise<Response> {
 }
 
 /** A parse failure: back to the client when its redirect is safe to use, else a local page. */
-function authorizeError(error: unknown, allowedHosts: string[]): Response {
+function authorizeError(error: unknown, allowedUris: string[]): Response {
   if (!isAuthorizationError(error)) {
     // For example, a Client ID Metadata Document that couldn't be fetched.
     console.error("Authorization request failed", error);
     return htmlPage("<h1>Invalid request</h1><p>The client's details couldn't be read. Start the connection again from Claude.</p>", 400);
   }
-  if (!error.redirectUri || !isAllowedUrl(error.redirectUri, allowedHosts)) {
+  if (!error.redirectUri || !isAllowedRedirectUri(error.redirectUri, allowedUris)) {
     return htmlPage(`<h1>Invalid request</h1><p>${escapeHtml(error.description)}</p>`, 400);
   }
   const url = new URL(error.redirectUri);
@@ -205,12 +211,11 @@ async function handleCallback(request: Request, env: AuthEnv, google: GoogleSign
       });
     }
 
-    const userId = email.trim().toLowerCase();
-    await revokeAllGrants(env, userId);
-    const props: UserProps = { email: userId, googleRefreshToken: token.refresh_token };
+    await revokeAllGrants(env, USER_ID);
+    const props: UserProps = { email: email.trim().toLowerCase(), googleRefreshToken: token.refresh_token };
     const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
       request: state.authRequest,
-      userId,
+      userId: USER_ID,
       metadata: { clientName: state.clientName },
       scope: state.authRequest.scope.filter((scope) => scope === "tasks"),
       props,

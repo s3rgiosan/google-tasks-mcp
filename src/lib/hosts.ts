@@ -1,25 +1,33 @@
+/**
+ * Exact allowlists for OAuth redirect URIs and browser Origins. The entry "loopback" allows
+ * http on localhost or 127.0.0.1 at any port, for local tools such as MCP Inspector.
+ */
+
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-/** Parse a comma-separated host list into lowercase entries. */
-export function parseHosts(value: string | undefined): string[] {
+/** Parse a comma-separated list, trimming entries and dropping blanks. */
+export function parseList(value: string | undefined): string[] {
   return (value ?? "")
     .split(",")
-    .map((host) => host.trim().toLowerCase())
+    .map((entry) => entry.trim())
     .filter(Boolean);
 }
 
-/**
- * Whether a URL (a redirect URI or an Origin) points at a listed host: the host must match
- * exactly, and the scheme must be https, or http on a listed loopback host.
- */
-export function isAllowedUrl(value: string, allowedHosts: string[]): boolean {
-  let url: URL;
+/** Whether a redirect URI equals one listed URI character for character, or is loopback when allowed. */
+export function isAllowedRedirectUri(uri: string, allowed: string[]): boolean {
+  return allowed.includes(uri) || (allowed.includes("loopback") && isLoopback(uri));
+}
+
+/** Whether a browser Origin header equals one listed origin, or is loopback when allowed. */
+export function isAllowedOrigin(origin: string, allowed: string[]): boolean {
+  return allowed.includes(origin) || (allowed.includes("loopback") && isLoopback(origin));
+}
+
+function isLoopback(value: string): boolean {
   try {
-    url = new URL(value);
+    const url = new URL(value);
+    return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname) && !url.username && !url.password;
   } catch {
     return false;
   }
-  const host = url.hostname.toLowerCase();
-  if (!allowedHosts.includes(host)) return false;
-  return url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.has(host));
 }
