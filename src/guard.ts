@@ -9,16 +9,29 @@ export interface GuardEnv {
   ALLOWED_ORIGINS: string;
   /** Comma-separated redirect URIs that MCP clients may use, matched exactly. */
   ALLOWED_REDIRECT_URIS: string;
-  /** "false" turns Dynamic Client Registration off; clients then use Client ID Metadata Documents. */
+  /** "true" turns Dynamic Client Registration on. Anything else, or no value, leaves it off. */
   ALLOW_DCR: string;
   /** Workers Rate Limit binding for the OAuth endpoints. */
   AUTH_RATE_LIMITER: Pick<RateLimit, "limit">;
 }
 
+export interface GuardDeps {
+  /** Takes one registration from the daily budget; false when it is used up. */
+  takeRegistration: () => Promise<boolean>;
+}
+
 /** Endpoints anyone can reach without a token. */
 const RATE_LIMITED_PATHS = new Set(["/authorize", "/token", "/register"]);
 
-export async function guard(request: Request, env: GuardEnv, next: (request: Request) => Promise<Response>): Promise<Response> {
+/** The library's own limit for a registration body. */
+const MAX_REGISTRATION_BYTES = 1024 * 1024;
+
+export async function guard(
+  request: Request,
+  env: GuardEnv,
+  next: (request: Request) => Promise<Response>,
+  deps: GuardDeps,
+): Promise<Response> {
   const { pathname } = new URL(request.url);
 
   // OAuthProvider sends every path that starts with /mcp to the MCP handler. Only /mcp is real.
@@ -44,25 +57,37 @@ export async function guard(request: Request, env: GuardEnv, next: (request: Req
     if (!success) return new Response("Too many requests", { status: 429, headers: { "Retry-After": "60" } });
   }
 
-  // Each registration is a KV write, so only clients that could finish a sign-in get one.
+  // Each registration is a KV write, so only clients that could finish a sign-in get one, and
+  // only up to a daily budget.
   if (pathname === "/register" && request.method === "POST") {
     const refusal = await checkRegistration(request, parseList(env.ALLOWED_REDIRECT_URIS));
     if (refusal) return refusal;
+    const withinBudget = await deps.takeRegistration();
+    if (!withinBudget) {
+      return Response.json(
+        { error: "temporarily_unavailable", error_description: "Too many client registrations today. Try again tomorrow." },
+        { status: 429 },
+      );
+    }
   }
 
   return next(request);
 }
 
 export function isDcrEnabled(env: Pick<GuardEnv, "ALLOW_DCR">): boolean {
-  return env.ALLOW_DCR?.trim().toLowerCase() !== "false";
+  return env.ALLOW_DCR?.trim().toLowerCase() === "true";
 }
 
 /** A 400 when the registration names a redirect URI outside the allowlist, else null. */
 async function checkRegistration(request: Request, allowedUris: string[]): Promise<Response | null> {
+  const declaredLength = Number(request.headers.get("Content-Length") ?? "0");
+  if (declaredLength > MAX_REGISTRATION_BYTES) return registrationError("invalid_request", "The body is too large.", 413);
   let uris: unknown;
   try {
     // A clone, so the library still reads the original body.
-    uris = ((await request.clone().json()) as { redirect_uris?: unknown }).redirect_uris;
+    const text = await request.clone().text();
+    if (text.length > MAX_REGISTRATION_BYTES) return registrationError("invalid_request", "The body is too large.", 413);
+    uris = (JSON.parse(text) as { redirect_uris?: unknown }).redirect_uris;
   } catch {
     return registrationError("invalid_client_metadata", "The body must be JSON client metadata.");
   }
@@ -71,6 +96,6 @@ async function checkRegistration(request: Request, allowedUris: string[]): Promi
   return allAllowed ? null : registrationError("invalid_redirect_uri", "This server only registers clients with approved redirect URIs.");
 }
 
-function registrationError(error: string, description: string): Response {
-  return Response.json({ error, error_description: description }, { status: 400 });
+function registrationError(error: string, description: string, status = 400): Response {
+  return Response.json({ error, error_description: description }, { status });
 }

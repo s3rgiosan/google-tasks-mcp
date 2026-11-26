@@ -37,13 +37,16 @@ interface Fixture {
   env: AuthEnv;
   completed: unknown[];
   revoked: string[];
+  /** Calls in order: "complete" and "revoke:<id>". */
+  calls: string[];
 }
 
 function fixture(
-  options: { parse?: () => Promise<AuthRequest>; grants?: { id: string }[][]; lookup?: () => Promise<never> } = {},
+  options: { parse?: () => Promise<AuthRequest>; grants?: { id: string }[][]; lookup?: () => Promise<never>; completeFails?: boolean } = {},
 ): Fixture {
   const completed: unknown[] = [];
   const revoked: string[] = [];
+  const calls: string[] = [];
   const env: AuthEnv = {
     GOOGLE_CLIENT_ID: "gid",
     GOOGLE_CLIENT_SECRET: "gsecret",
@@ -57,6 +60,8 @@ function fixture(
         (async (clientId: string) =>
           clientId === "client-1" ? ({ clientId, clientName: "Claude", redirectUris: [CLAUDE_CALLBACK] } as never) : null),
       completeAuthorization: async (opts: unknown) => {
+        if (options.completeFails) throw new Error("KV write failed");
+        calls.push("complete");
         completed.push(opts);
         return { redirectTo: `${CLAUDE_CALLBACK}?code=issued&state=client-state` };
       },
@@ -68,12 +73,14 @@ function fixture(
         const next = index + 1 < pages.length ? String(index + 1) : undefined;
         return { items: (pages[index] ?? []) as never[], ...(next ? { cursor: next } : {}) };
       },
-      revokeGrant: async (grantId: string) => {
+      revokeGrant: async (grantId: string, userId: string) => {
+        assert.equal(userId, "owner");
+        calls.push(`revoke:${grantId}`);
         revoked.push(grantId);
       },
     },
   };
-  return { env, completed, revoked };
+  return { env, completed, revoked, calls };
 }
 
 function google(overrides: Partial<GoogleSignIn> = {}): GoogleSignIn {
@@ -127,6 +134,7 @@ test("GET /authorize shows a consent page naming the client and sets the sealed 
   assert.match(html, /Connect Google Tasks\?/);
   assert.match(html, /<strong>Claude<\/strong>/);
   assert.match(html, /<code>client-1<\/code>/, "the raw client ID is shown");
+  assert.match(html, /<code>https:\/\/claude\.ai\/api\/mcp\/auth_callback<\/code>/, "the full redirect URI is shown");
   assert.match(res.headers.get("Set-Cookie")!, /^__Host-gtasks_auth=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/);
 });
 
@@ -223,7 +231,7 @@ test("POST /authorize refuses a cookie from the Google step", async () => {
 });
 
 test("GET /callback completes the authorization for the allowed account", async () => {
-  const { env, completed, revoked } = fixture({ grants: [[{ id: "old-1" }], [{ id: "old-2" }]] });
+  const { env, completed, revoked, calls } = fixture({ grants: [[{ id: "old-1" }], [{ id: "old-2" }]] });
   const handler = createAuthHandler(() => google());
   const { state, cookie } = await startGoogle(handler, env);
 
@@ -232,6 +240,7 @@ test("GET /callback completes the authorization for the allowed account", async 
   assert.equal(res.headers.get("Location"), `${CLAUDE_CALLBACK}?code=issued&state=client-state`);
   assert.match(res.headers.get("Set-Cookie")!, /Max-Age=0/);
   assert.deepEqual(revoked, ["old-1", "old-2"], "every page of earlier grants is revoked");
+  assert.deepEqual(calls, ["complete", "revoke:old-1", "revoke:old-2"], "the new grant exists before the old ones go");
   const options = completed[0] as { userId: string; scope: string[]; props: unknown };
   // An opaque user ID: the library puts it in plaintext in codes, tokens and KV keys.
   assert.equal(options.userId, "owner");
@@ -348,4 +357,15 @@ test("a SESSION_SECRET that is too short gives a setup error page, not a crash",
   const html = await res.text();
   assert.match(html, /Something went wrong/);
   assert.doesNotMatch(html, /SESSION_SECRET/);
+});
+
+test("GET /callback keeps the earlier grants when the new grant can't be created", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { env, revoked } = fixture({ grants: [[{ id: "old-1" }]], completeFails: true });
+  const handler = createAuthHandler(() => google());
+  const { state, cookie } = await startGoogle(handler, env);
+
+  const res = await handler.fetch(callback(cookie, `code=gcode&state=${state}`), env);
+  assert.equal(new URL(res.headers.get("Location")!).searchParams.get("error"), "server_error");
+  assert.deepEqual(revoked, []);
 });

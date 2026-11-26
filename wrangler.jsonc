@@ -18,6 +18,12 @@
       "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
     }
   ],
+  // Daily count of accepted client registrations; see src/registration-budget.ts.
+  "durable_objects": {
+    "bindings": [{ "name": "REGISTRATION_BUDGET", "class_name": "RegistrationBudget" }]
+  },
+  // The Workers Free plan supports only SQLite-backed Durable Objects.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RegistrationBudget"] }],
   "ratelimits": [
     {
       // /authorize, /token and /register, per client IP and path.
@@ -33,9 +39,12 @@
     "ALLOWED_REDIRECT_URIS": "https://claude.ai/api/mcp/auth_callback",
     // Browser origins that may call /mcp. Requests with no Origin pass.
     "ALLOWED_ORIGINS": "https://claude.ai,https://claude.com",
-    // Dynamic Client Registration. Each registration is a KV write (Free plan: 1,000 a day).
-    // Set to "false" once Claude is known to connect with a Client ID Metadata Document.
+    // Dynamic Client Registration: on only when "true". Each registration is a KV write
+    // (Free plan: 1,000 a day). Set to "false" once Claude is known to connect with a
+    // Client ID Metadata Document.
     "ALLOW_DCR": "true",
+    // Most client registrations accepted per UTC day while DCR is on.
+    "REGISTRATIONS_PER_DAY": "20",
     // Time zone for "today" and "overdue".
     "TIME_ZONE": "Europe/Lisbon"
   }

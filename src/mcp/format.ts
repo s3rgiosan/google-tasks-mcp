@@ -1,7 +1,10 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { GoogleAuthError } from "../google/oauth.js";
 import { GoogleApiError, type Task } from "../google/tasks.js";
-import { DateInputError } from "../lib/dates.js";
+import { ConfigError, DateInputError } from "../lib/dates.js";
+
+/** Longest Google message passed on to the caller. */
+const MAX_GOOGLE_MESSAGE = 200;
 
 /** The fields Claude needs to read a task and act on it, without the API envelope. */
 export function compactTask(task: Task) {
@@ -36,18 +39,34 @@ export async function run(body: () => Promise<CallToolResult>): Promise<CallTool
 }
 
 export function describeError(error: unknown): string {
-  if (error instanceof DateInputError) return error.message;
+  if (error instanceof DateInputError || error instanceof ConfigError) return error.message;
   if (error instanceof GoogleApiError) return describeApiError(error);
-  if (error instanceof GoogleAuthError && error.code === "invalid_grant") {
-    return "The saved Google sign-in has expired or was revoked. Reconnect the connector in Claude.";
+  if (error instanceof GoogleAuthError) return describeAuthError(error);
+  if (error instanceof Error && error.name === "TimeoutError") {
+    return "Google didn't answer within 10 seconds. If this was a change, check with list_tasks or get_task before retrying.";
   }
-  if (error instanceof Error && error.name === "TimeoutError") return "Google didn't answer within 10 seconds. Try again.";
   // Anything else stays in the Worker log.
   console.error("Tool failed", error);
   return "Something went wrong talking to Google Tasks. Try again.";
 }
 
-function describeApiError({ status, message }: GoogleApiError): string {
+/** A failed token refresh. */
+function describeAuthError({ code }: GoogleAuthError): string {
+  switch (code) {
+    case "invalid_grant":
+      return "The saved Google sign-in has expired or was revoked. Reconnect the connector in Claude.";
+    case "invalid_client":
+    case "unauthorized_client":
+      return "The server's Google OAuth client is misconfigured. Tell the server owner.";
+    default:
+      return "Google sign-in is temporarily unavailable. Try again in a minute.";
+  }
+}
+
+function describeApiError(error: GoogleApiError): string {
+  const { status } = error;
+  const message = error.message.length > MAX_GOOGLE_MESSAGE ? `${error.message.slice(0, MAX_GOOGLE_MESSAGE)}…` : error.message;
+  if (status >= 500) return `Google Tasks returned an error (${status}): ${message}. Try again in a minute.`;
   switch (status) {
     case 401:
       return `Google rejected the credentials (401). Reconnect the connector in Claude.`;
@@ -56,6 +75,7 @@ function describeApiError({ status, message }: GoogleApiError): string {
         return "Google Tasks access wasn't granted. Reconnect the connector in Claude and approve all requested permissions.";
       }
       if (/has not been used|is disabled/i.test(message)) return `The Google Tasks API isn't enabled in the Google Cloud project (403).`;
+      if (/rate limit/i.test(message)) return "Google is rate limiting requests (403). Try again in a minute.";
       return `Permission denied (403): ${message}`;
     case 404:
       return `Not found (404): ${message}. Check task_id and list_id with list_tasks or list_task_lists.`;

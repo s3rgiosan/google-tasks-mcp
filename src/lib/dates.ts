@@ -10,6 +10,20 @@ export class DateInputError extends Error {
   override name = "DateInputError";
 }
 
+/** A server setting that is wrong. Its message is safe to show. */
+export class ConfigError extends Error {
+  override name = "ConfigError";
+}
+
+/** Throws a ConfigError unless `timeZone` is an IANA time zone this runtime knows. */
+export function assertTimeZone(timeZone: string): void {
+  try {
+    new Intl.DateTimeFormat("en-CA", { timeZone });
+  } catch {
+    throw new ConfigError(`The server's TIME_ZONE "${timeZone}" is not a valid IANA time zone. Tell the server owner.`);
+  }
+}
+
 /**
  * "YYYY-MM-DD" (or an RFC 3339 string) as Google's midnight-UTC due value. The calendar date is
  * taken as written, never converted through UTC, so "2026-10-21T21:00:00-04:00" stays the 21st.
@@ -31,6 +45,9 @@ export function toGoogleDue(value: string): string {
  * bounds at midday select the same days whether Google treats them as inclusive or exclusive.
  */
 export function dueBounds(after: string | undefined, before: string | undefined): { dueMin?: string; dueMax?: string } {
+  if (after !== undefined && before !== undefined && toGoogleDue(after) > toGoogleDue(before)) {
+    throw new DateInputError(`due_after (${after}) is later than due_before (${before}).`);
+  }
   return {
     dueMin: after === undefined ? undefined : middayOf(toGoogleDue(after), -1),
     dueMax: before === undefined ? undefined : middayOf(toGoogleDue(before), 0),

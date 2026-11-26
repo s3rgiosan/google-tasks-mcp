@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Task, TaskList, TasksClient } from "../google/tasks.js";
-import { dueBounds, toGoogleDue, todayIn } from "../lib/dates.js";
+import { assertTimeZone, dueBounds, toGoogleDue, todayIn } from "../lib/dates.js";
 import { compactTask, fail, ok, run } from "./format.js";
 
 /** Most tasks one list call returns, to keep responses small. */
@@ -23,12 +23,17 @@ export interface ToolOptions {
   now: () => Date;
 }
 
-const listId = z
-  .string()
-  .min(1)
+/** An ID that goes into a URL path: "." and ".." would change the path itself. */
+const pathId = () =>
+  z
+    .string()
+    .min(1)
+    .refine((value) => value !== "." && value !== "..", "Not a valid ID.");
+const listId = pathId()
   .default("@default")
   .describe("Task list ID. Defaults to '@default', the main list. Get other IDs from list_task_lists.");
-const taskId = z.string().min(1).describe("Task ID, from list_tasks, list_open_tasks or create_task.");
+const taskId = pathId().describe("Task ID, from list_tasks, list_open_tasks or create_task.");
+const title = z.string().trim().min(1, "The title can't be empty.");
 const dueDate = z.string().describe("Due date as YYYY-MM-DD in the user's calendar. Google Tasks keeps the date only.");
 const dueAfter = z.string().optional().describe("Only tasks due on or after this date (YYYY-MM-DD).");
 const dueBefore = z.string().optional().describe("Only tasks due on or before this date (YYYY-MM-DD).");
@@ -104,11 +109,11 @@ export function registerTools(server: McpServer, tasks: TasksClient, options: To
         "Create a task, or a subtask with parent_id. It shows in Google Calendar's Tasks panel. " +
         `Due dates have no time of day; for a specific time, create a calendar event. Returns the task. ${DATA_NOTE}`,
       inputSchema: {
-        title: z.string().min(1).describe("Task title."),
+        title: title.describe("Task title."),
         notes: z.string().optional().describe("Details."),
         due_date: dueDate.optional(),
         list_id: listId,
-        parent_id: z.string().min(1).optional().describe("Parent task ID, to create a subtask."),
+        parent_id: pathId().optional().describe("Parent task ID, to create a subtask."),
       },
       annotations: WRITE,
     },
@@ -130,7 +135,7 @@ export function registerTools(server: McpServer, tasks: TasksClient, options: To
       inputSchema: {
         task_id: taskId,
         list_id: listId,
-        title: z.string().min(1).optional().describe("New title."),
+        title: title.optional().describe("New title."),
         notes: z.string().optional().describe("New notes."),
         due_date: dueDate.nullable().optional(),
       },
@@ -199,6 +204,7 @@ export function registerTools(server: McpServer, tasks: TasksClient, options: To
     },
     ({ due_after, due_before }) =>
       run(async () => {
+        assertTimeZone(options.timeZone);
         const today = todayIn(options.timeZone, options.now());
         const query = { maxResults: 100, showCompleted: false, ...dueBounds(due_after, due_before) };
         const budget = { remaining: MAX_GOOGLE_REQUESTS };
@@ -221,7 +227,8 @@ export function registerTools(server: McpServer, tasks: TasksClient, options: To
           if (tasksCut) break;
         }
 
-        // Sort before cutting, so the earliest-due tasks are the ones kept.
+        // Sort before cutting, so the tasks kept are the earliest-due of those fetched. When the
+        // request budget ran out, tasks on pages never fetched can be due earlier still.
         const sorted = found
           .map(({ list, task }) => {
             const compact = compactTask(task);

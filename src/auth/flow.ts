@@ -138,7 +138,7 @@ async function showConsent(request: Request, env: AuthEnv): Promise<Response> {
     `<h1>Connect Google Tasks?</h1>` +
       `<p><strong>${escapeHtml(state.clientName)}</strong> wants to read and edit your Google Tasks.</p>` +
       `<p>Client ID: <code>${escapeHtml(authRequest.clientId)}</code></p>` +
-      `<p>After you approve, you sign in with Google, and access goes back to <code>${escapeHtml(new URL(authRequest.redirectUri).host)}</code>.</p>` +
+      `<p>After you approve, you sign in with Google, and access goes back to <code>${escapeHtml(authRequest.redirectUri)}</code>.</p>` +
       `<p>If you didn't just try to connect this, click Deny.</p>` +
       `<form method="post" action="/authorize" class="row">` +
       `<input type="hidden" name="nonce" value="${escapeHtml(state.nonce)}">` +
@@ -231,7 +231,8 @@ async function handleCallback(request: Request, env: AuthEnv, google: GoogleSign
       });
     }
 
-    await revokeAllGrants(env, USER_ID);
+    // Listed first and revoked after, so a failure in between leaves the owner's old grant working.
+    const earlierGrants = await listGrantIds(env, USER_ID);
     const props: UserProps = { email: email.trim().toLowerCase(), googleRefreshToken: token.refresh_token };
     const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
       request: state.authRequest,
@@ -240,6 +241,7 @@ async function handleCallback(request: Request, env: AuthEnv, google: GoogleSign
       scope: state.authRequest.scope.filter((scope) => scope === "tasks"),
       props,
     });
+    for (const id of earlierGrants) await env.OAUTH_PROVIDER.revokeGrant(id, USER_ID);
     return redirect(redirectTo, { "Set-Cookie": CLEAR_COOKIE });
   } catch (error) {
     console.error("Google sign-in failed", error instanceof Error ? error.name : typeof error);
@@ -253,8 +255,11 @@ function isAllowedAccount(email: string, verified: boolean, allowedEmail: string
   return verified && allowed !== "" && email.trim().toLowerCase() === allowed;
 }
 
-/** One account, one live grant: every earlier grant goes, whichever client it was issued to. */
-async function revokeAllGrants(env: AuthEnv, userId: string): Promise<void> {
+/**
+ * Every grant the user holds, whichever client it was issued to, so a new sign-in leaves one live
+ * grant. KV listing is eventually consistent, so a grant made in the last minute can be missed.
+ */
+async function listGrantIds(env: AuthEnv, userId: string): Promise<string[]> {
   const ids: string[] = [];
   let cursor: string | undefined;
   do {
@@ -262,7 +267,7 @@ async function revokeAllGrants(env: AuthEnv, userId: string): Promise<void> {
     ids.push(...page.items.map((grant) => grant.id));
     cursor = page.cursor;
   } while (cursor);
-  for (const id of ids) await env.OAUTH_PROVIDER.revokeGrant(id, userId);
+  return ids;
 }
 
 async function readFlow(request: Request, env: AuthEnv, stage: FlowState["stage"]): Promise<FlowState | null> {

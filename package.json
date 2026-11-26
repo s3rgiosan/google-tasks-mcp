@@ -9,8 +9,8 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test 'test/**/*.test.ts'",
-    "test:security": "tsx --test 'security/*.test.ts'",
+    "test": "tsx --test --test-timeout=10000 'test/**/*.test.ts'",
+    "test:security": "tsx --test --test-timeout=30000 'security/*.test.ts'",
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DateInputError, dueBounds, toGoogleDue, todayIn } from "../../src/lib/dates.ts";
+import { ConfigError, DateInputError, assertTimeZone, dueBounds, toGoogleDue, todayIn } from "../../src/lib/dates.ts";
 
 test("toGoogleDue keeps the calendar date as written", () => {
   assert.equal(toGoogleDue("2026-10-21"), "2026-10-21T00:00:00.000Z");
@@ -35,4 +35,14 @@ test("dueBounds sends midday bounds, so Google's inclusive or exclusive handling
     dueMax: "2026-07-16T12:00:00.000Z",
   });
   assert.deepEqual(dueBounds(undefined, undefined), { dueMin: undefined, dueMax: undefined });
+});
+
+test("dueBounds refuses due_after later than due_before", () => {
+  assert.throws(() => dueBounds("2026-03-30", "2026-03-28"), DateInputError);
+  assert.doesNotThrow(() => dueBounds("2026-03-28", "2026-03-28"));
+});
+
+test("assertTimeZone accepts IANA zones and refuses anything else", () => {
+  assert.doesNotThrow(() => assertTimeZone("Europe/Lisbon"));
+  assert.throws(() => assertTimeZone("Bad/Zone"), ConfigError);
 });

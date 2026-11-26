@@ -1,6 +1,11 @@
 import { afterEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { call, connect, fakeGoogle, json } from "./helpers.ts";
+import { GoogleAuthError } from "../../src/google/oauth.ts";
+import { buildServer } from "../../src/mcp/server.ts";
+import { TasksClient } from "../../src/google/tasks.ts";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 afterEach(() => mock.restoreAll());
 
@@ -147,7 +152,7 @@ test("errors become messages that tell Claude what to do", async (t) => {
     [403, JSON.stringify({ error: { message: "Forbidden" } }), /Permission denied \(403\)/],
     [404, JSON.stringify({ error: { message: "Not found" } }), /list_tasks or list_task_lists/],
     [429, JSON.stringify({ error: { message: "Rate Limit Exceeded" } }), /Try again in a minute/],
-    [502, "<html>upstream page</html>", /^Google Tasks returned an error \(502\): HTTP 502$/],
+    [502, "<html>upstream page</html>", /^Google Tasks returned an error \(502\): HTTP 502\. Try again in a minute\.$/],
   ];
   for (const [status, body, expected] of cases) {
     fakeGoogle(() => new Response(body, { status }));
@@ -252,4 +257,98 @@ test("list_open_tasks stays within the Workers subrequest limit", async () => {
   assert.equal(result.truncated, true);
   // The token refresh is one more request, outside this fake: 40 + 1 stays under 50.
   assert.ok(seen.length <= 40, `made ${seen.length} requests`);
+});
+
+/** A client whose token provider always fails with `error`. */
+async function connectWithFailingToken(error: Error): Promise<Client> {
+  const server = buildServer(new TasksClient(async () => Promise.reject(error)), { timeZone: "Europe/Lisbon", now: () => new Date() });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = new Client({ name: "test", version: "0.0.0" });
+  await client.connect(clientTransport);
+  return client;
+}
+
+test("token refresh failures say what to do", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const cases: [string, RegExp][] = [
+    ["invalid_grant", /Reconnect the connector/],
+    ["invalid_client", /OAuth client is misconfigured/],
+    ["unauthorized_client", /OAuth client is misconfigured/],
+    ["http_503", /temporarily unavailable/],
+    ["invalid_response", /temporarily unavailable/],
+  ];
+  for (const [code, expected] of cases) {
+    const client = await connectWithFailingToken(new GoogleAuthError(code, `Google token endpoint returned (${code}).`));
+    const { text, isError } = await call(client, "get_task", { task_id: "t1" });
+    assert.equal(isError, true, code);
+    assert.match(text, expected, code);
+  }
+});
+
+test("a timed-out call says to check before retrying a change", async () => {
+  const timeout = new DOMException("The operation timed out.", "TimeoutError");
+  const { text } = await call(await connectWithFailingToken(timeout), "create_task", { title: "x" });
+  assert.match(text, /didn't answer within 10 seconds/);
+  assert.match(text, /check with list_tasks or get_task before retrying/);
+});
+
+test("Google's message is capped, 5xx says to try again, and a rate-limit 403 reads as rate limiting", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  fakeGoogle(() => json({ error: { message: "x".repeat(5000) } }, 400));
+  let { text } = await call(await connect(), "get_task", { task_id: "t1" });
+  assert.ok(text.length < 400, `length ${text.length}`);
+  mock.restoreAll();
+
+  t.mock.method(console, "warn", () => {});
+  fakeGoogle(() => new Response("<html>down</html>", { status: 503 }));
+  ({ text } = await call(await connect(), "get_task", { task_id: "t1" }));
+  assert.match(text, /Try again in a minute/);
+  mock.restoreAll();
+
+  t.mock.method(console, "warn", () => {});
+  fakeGoogle(() => json({ error: { message: "Rate Limit Exceeded", errors: [{ reason: "rateLimitExceeded" }] } }, 403));
+  ({ text } = await call(await connect(), "get_task", { task_id: "t1" }));
+  assert.match(text, /rate limiting/);
+});
+
+test("IDs '.' and '..' are refused before they reach the URL", async () => {
+  const seen = fakeGoogle(() => json({}));
+  const client = await connect();
+  for (const args of [{ task_id: "." }, { task_id: ".." }, { task_id: "t1", list_id: ".." }]) {
+    const { isError } = await call(client, "get_task", args);
+    assert.equal(isError, true, JSON.stringify(args));
+  }
+  assert.equal((await call(client, "create_task", { title: "x", parent_id: ".." })).isError, true);
+  assert.equal(seen.length, 0);
+});
+
+test("a title of only spaces is refused", async () => {
+  const seen = fakeGoogle(() => json({}));
+  const client = await connect();
+  assert.equal((await call(client, "create_task", { title: "   " })).isError, true);
+  assert.equal((await call(client, "update_task", { task_id: "t1", title: "  " })).isError, true);
+  assert.equal(seen.length, 0);
+});
+
+test("titles are sent trimmed", async () => {
+  const seen = fakeGoogle(() => json({ id: "t1", title: "A", status: "needsAction" }));
+  await call(await connect(), "create_task", { title: "  A  " });
+  assert.deepEqual(seen[0]!.body, { title: "A" });
+});
+
+test("due_after later than due_before is refused", async () => {
+  const seen = fakeGoogle(() => json({ items: [] }));
+  const { text, isError } = await call(await connect(), "list_tasks", { due_after: "2026-03-30", due_before: "2026-03-28" });
+  assert.equal(isError, true);
+  assert.match(text, /due_after/);
+  assert.equal(seen.length, 0);
+});
+
+test("a bad TIME_ZONE gives a configuration error from list_open_tasks", async () => {
+  const seen = fakeGoogle(() => json({ items: [] }));
+  const { text, isError } = await call(await connect({ timeZone: "Bad/Zone" }), "list_open_tasks");
+  assert.equal(isError, true);
+  assert.match(text, /TIME_ZONE/);
+  assert.equal(seen.length, 0);
 });
