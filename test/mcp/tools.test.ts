@@ -1,0 +1,228 @@
+import { afterEach, mock, test } from "node:test";
+import assert from "node:assert/strict";
+import { call, connect, fakeGoogle, json } from "./helpers.ts";
+
+afterEach(() => mock.restoreAll());
+
+const LISTS = "/tasks/v1/users/@me/lists";
+
+test("list_task_lists pages through every list", async () => {
+  const seen = fakeGoogle((req) =>
+    req.url.searchParams.get("pageToken") === "p2"
+      ? json({ items: [{ id: "L2", title: "Work", updated: "x" }] })
+      : json({ items: [{ id: "L1", title: "Home" }], nextPageToken: "p2" }),
+  );
+
+  const { text } = await call(await connect(), "list_task_lists");
+  assert.deepEqual(JSON.parse(text), { lists: [{ id: "L1", title: "Home" }, { id: "L2", title: "Work" }] });
+  assert.equal(seen.length, 2);
+});
+
+test("list_tasks asks for open tasks in the default list, with inclusive due filters", async () => {
+  const seen = fakeGoogle(() => json({ items: [{ id: "t1", title: "A", due: "2026-07-16T00:00:00.000Z", status: "needsAction", etag: "e" }] }));
+
+  const { text } = await call(await connect(), "list_tasks", { due_after: "2026-07-01", due_before: "2026-07-16" });
+  const params = seen[0]!.url.searchParams;
+  assert.equal(seen[0]!.url.pathname, "/tasks/v1/lists/%40default/tasks");
+  assert.equal(params.get("showCompleted"), "false");
+  assert.equal(params.get("dueMin"), "2026-07-01T00:00:00.000Z");
+  assert.equal(params.get("dueMax"), "2026-07-17T00:00:00.000Z");
+  assert.deepEqual(JSON.parse(text), { tasks: [{ id: "t1", title: "A", due: "2026-07-16", status: "needsAction" }] });
+});
+
+test("list_tasks with show_completed also asks for hidden tasks", async () => {
+  const seen = fakeGoogle(() => json({ items: [] }));
+
+  await call(await connect(), "list_tasks", { show_completed: true });
+  assert.equal(seen[0]!.url.searchParams.get("showCompleted"), "true");
+  assert.equal(seen[0]!.url.searchParams.get("showHidden"), "true");
+});
+
+test("list_tasks stops at 300 tasks and says so", async () => {
+  let page = 0;
+  fakeGoogle(() => {
+    page++;
+    return json({ items: Array.from({ length: 100 }, (_, i) => ({ id: `${page}-${i}`, title: "x", status: "needsAction" })), nextPageToken: `p${page}` });
+  });
+
+  const result = JSON.parse((await call(await connect(), "list_tasks")).text);
+  assert.equal(result.tasks.length, 300);
+  assert.equal(result.truncated, true);
+});
+
+test("get_task returns one compact task", async () => {
+  fakeGoogle(() => json({ id: "t1", title: "A", notes: "n", parent: "p", status: "completed", completed: "2026-07-01T10:00:00.000Z", kind: "tasks#task" }));
+
+  const { text } = await call(await connect(), "get_task", { task_id: "t1", list_id: "L1" });
+  assert.deepEqual(JSON.parse(text), { id: "t1", title: "A", notes: "n", status: "completed", completed: "2026-07-01T10:00:00.000Z", parent: "p" });
+});
+
+test("create_task sends a date-only due date and a parent for subtasks", async () => {
+  const seen = fakeGoogle(() => json({ id: "t1", title: "Pay rent", due: "2026-12-01T00:00:00.000Z", status: "needsAction" }));
+
+  const { text } = await call(await connect(), "create_task", { title: "Pay rent", due_date: "2026-12-01", parent_id: "p1" });
+  assert.equal(seen[0]!.method, "POST");
+  assert.equal(seen[0]!.url.searchParams.get("parent"), "p1");
+  assert.deepEqual(seen[0]!.body, { title: "Pay rent", due: "2026-12-01T00:00:00.000Z" });
+  assert.equal(JSON.parse(text).due, "2026-12-01");
+});
+
+test("date inputs are checked before anything reaches Google", async () => {
+  const seen = fakeGoogle(() => json({}));
+  const client = await connect();
+  const cases: [string, Record<string, unknown>][] = [
+    ["create_task", { title: "x", due_date: "2026-02-30" }],
+    ["update_task", { task_id: "t1", due_date: "someday" }],
+    ["list_tasks", { due_before: "2026-13-01" }],
+    ["list_open_tasks", { due_after: "nope" }],
+  ];
+  for (const [name, args] of cases) {
+    const { text, isError } = await call(client, name, args);
+    assert.equal(isError, true, name);
+    assert.match(text, /date/i, name);
+  }
+  assert.equal(seen.length, 0);
+});
+
+test("update_task patches only the fields passed, and null clears the due date", async () => {
+  const seen = fakeGoogle(() => json({ id: "t1", title: "B", status: "needsAction" }));
+
+  await call(await connect(), "update_task", { task_id: "t1", title: "B", due_date: null });
+  assert.equal(seen[0]!.method, "PATCH");
+  assert.deepEqual(seen[0]!.body, { title: "B", due: null });
+});
+
+test("update_task with nothing to change is an error and calls nothing", async () => {
+  const seen = fakeGoogle(() => json({}));
+
+  const { isError } = await call(await connect(), "update_task", { task_id: "t1" });
+  assert.equal(isError, true);
+  assert.equal(seen.length, 0);
+});
+
+test("complete_task marks done, and completed=false reopens and clears the completion time", async () => {
+  const seen = fakeGoogle(() => json({ id: "t1", title: "x", status: "completed" }));
+  const client = await connect();
+
+  await call(client, "complete_task", { task_id: "t1" });
+  await call(client, "complete_task", { task_id: "t1", completed: false });
+  assert.deepEqual(seen.map((r) => r.body), [{ status: "completed" }, { status: "needsAction", completed: null }]);
+});
+
+test("delete_task reads the task first and returns its title", async () => {
+  const seen = fakeGoogle((req) => (req.method === "GET" ? json({ id: "t1", title: "Old task" }) : new Response(null, { status: 204 })));
+
+  const { text } = await call(await connect(), "delete_task", { task_id: "t1" });
+  assert.deepEqual(seen.map((r) => r.method), ["GET", "DELETE"]);
+  assert.deepEqual(JSON.parse(text), { deleted: { id: "t1", title: "Old task" } });
+});
+
+test("delete_task deletes nothing when the task can't be read", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const seen = fakeGoogle(() => json({ error: { message: "Not found" } }, 404));
+
+  const { isError } = await call(await connect(), "delete_task", { task_id: "missing" });
+  assert.equal(isError, true);
+  assert.deepEqual(seen.map((r) => r.method), ["GET"]);
+});
+
+test("errors become messages that tell Claude what to do", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const cases: [number, string, RegExp][] = [
+    [401, JSON.stringify({ error: { message: "Invalid Credentials" } }), /Reconnect the connector/],
+    [403, JSON.stringify({ error: { message: "Request had insufficient authentication scopes." } }), /approve all requested permissions/],
+    [403, JSON.stringify({ error: { message: "Tasks API has not been used in project 1 before or it is disabled." } }), /isn't enabled/],
+    [403, JSON.stringify({ error: { message: "Forbidden" } }), /Permission denied \(403\)/],
+    [404, JSON.stringify({ error: { message: "Not found" } }), /list_tasks or list_task_lists/],
+    [429, JSON.stringify({ error: { message: "Rate Limit Exceeded" } }), /Try again in a minute/],
+    [502, "<html>upstream page</html>", /^Google Tasks returned an error \(502\): HTTP 502$/],
+  ];
+  for (const [status, body, expected] of cases) {
+    fakeGoogle(() => new Response(body, { status }));
+    const { text, isError } = await call(await connect(), "get_task", { task_id: "t1" });
+    assert.equal(isError, true, String(status));
+    assert.match(text, expected, `${status} ${body}`);
+    mock.restoreAll();
+    t.mock.method(console, "warn", () => {});
+  }
+});
+
+test("an unexpected error doesn't leak its message", async (t) => {
+  t.mock.method(console, "error", () => {});
+  mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("internal detail /secret/path");
+  });
+
+  const { text, isError } = await call(await connect(), "get_task", { task_id: "t1" });
+  assert.equal(isError, true);
+  assert.doesNotMatch(text, /secret/);
+});
+
+test("list_open_tasks merges every list, sorts by due date, and flags overdue in Lisbon time", async () => {
+  fakeGoogle((req) => {
+    if (req.url.pathname === LISTS) return json({ items: [{ id: "L1", title: "Home" }, { id: "L2", title: "Work" }] });
+    if (req.url.pathname === "/tasks/v1/lists/L1/tasks") {
+      return json({
+        items: [
+          { id: "a", title: "Undated", status: "needsAction" },
+          { id: "b", title: "Today", due: "2026-07-16T00:00:00.000Z", status: "needsAction" },
+        ],
+      });
+    }
+    return json({ items: [{ id: "c", title: "Yesterday", due: "2026-07-15T00:00:00.000Z", status: "needsAction" }] });
+  });
+  // 23:30 UTC on 15 July is 00:30 on 16 July in Lisbon (UTC+1 in summer).
+  const client = await connect({ now: () => new Date("2026-07-15T23:30:00Z") });
+
+  const result = JSON.parse((await call(client, "list_open_tasks")).text);
+  assert.equal(result.today, "2026-07-16");
+  assert.deepEqual(
+    result.tasks.map((task: { id: string; list_id: string; list_title: string; overdue?: boolean }) => [task.id, task.list_id, task.list_title, task.overdue ?? false]),
+    [
+      ["c", "L2", "Work", true],
+      ["b", "L1", "Home", false],
+      ["a", "L1", "Home", false],
+    ],
+  );
+  assert.equal(result.truncated, undefined);
+});
+
+test("list_open_tasks passes inclusive due filters and asks only for open tasks", async () => {
+  const seen = fakeGoogle((req) => (req.url.pathname === LISTS ? json({ items: [{ id: "L1", title: "Home" }] }) : json({ items: [] })));
+
+  await call(await connect(), "list_open_tasks", { due_after: "2026-07-01", due_before: "2026-07-16" });
+  const params = seen[1]!.url.searchParams;
+  assert.equal(params.get("showCompleted"), "false");
+  assert.equal(params.get("dueMin"), "2026-07-01T00:00:00.000Z");
+  assert.equal(params.get("dueMax"), "2026-07-17T00:00:00.000Z");
+});
+
+test("list_open_tasks keeps the earliest-due tasks when it has to cut", async () => {
+  fakeGoogle((req) => {
+    if (req.url.pathname === LISTS) return json({ items: [{ id: "L1", title: "Many" }, { id: "L2", title: "Urgent" }] });
+    if (req.url.pathname === "/tasks/v1/lists/L1/tasks") {
+      return json({ items: Array.from({ length: 300 }, (_, i) => ({ id: `m${i}`, title: "later", due: "2026-12-01T00:00:00.000Z", status: "needsAction" })) });
+    }
+    return json({ items: [{ id: "u", title: "urgent", due: "2026-07-01T00:00:00.000Z", status: "needsAction" }] });
+  });
+
+  const result = JSON.parse((await call(await connect(), "list_open_tasks")).text);
+  assert.equal(result.tasks.length, 300);
+  assert.equal(result.tasks[0].id, "u");
+  assert.equal(result.truncated, true);
+});
+
+test("list_open_tasks stays within the Workers subrequest limit", async () => {
+  const seen = fakeGoogle((req) => {
+    if (req.url.pathname === LISTS) {
+      const page = Number(req.url.searchParams.get("pageToken") ?? "0");
+      return json({ items: Array.from({ length: 30 }, (_, i) => ({ id: `L${page}-${i}`, title: "list" })), nextPageToken: String(page + 1) });
+    }
+    return json({ items: [{ id: `t-${req.url.pathname}`, title: "x", status: "needsAction" }], nextPageToken: "more" });
+  });
+
+  const result = JSON.parse((await call(await connect(), "list_open_tasks")).text);
+  assert.equal(result.truncated, true);
+  // The token refresh is one more request, outside this fake: 40 + 1 stays under 50.
+  assert.ok(seen.length <= 40, `made ${seen.length} requests`);
+});
