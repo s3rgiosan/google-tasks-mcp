@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "gtasks-mcp",
+  "account_id": "c70bb173a1b971d7c50b5480339734ba",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": [
@@ -10,12 +11,16 @@
     "global_fetch_strictly_public"
   ],
   "observability": { "enabled": true },
+  // The Worker answers only on this custom domain.
+  "routes": [{ "pattern": "gtasks.s3rgiosan.dev", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
   "dev": { "port": 8788 },
   "kv_namespaces": [
     {
       "binding": "OAUTH_KV",
       // Create with: npx wrangler kv namespace create OAUTH_KV
-      "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+      "id": "e78a8535f2634a85bf28a7c67851b393"
     }
   ],
   // Daily count of accepted client registrations; see src/registration-budget.ts.
