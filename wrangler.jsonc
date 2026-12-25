@@ -45,9 +45,9 @@
     // Browser origins that may call /mcp. Requests with no Origin pass.
     "ALLOWED_ORIGINS": "https://claude.ai,https://claude.com",
     // Dynamic Client Registration: on only when "true". Each registration is a KV write
-    // (Free plan: 1,000 a day). Set to "false" once Claude is known to connect with a
-    // Client ID Metadata Document.
-    "ALLOW_DCR": "true",
+    // (Free plan: 1,000 a day). Claude connects with a Client ID Metadata Document and does
+    // not need it. The security suite does: set it to "true" in .dev.vars for a local run.
+    "ALLOW_DCR": "false",
     // Most client registrations accepted per UTC day while DCR is on.
     "REGISTRATIONS_PER_DAY": "20",
     // Time zone for "today" and "overdue".
