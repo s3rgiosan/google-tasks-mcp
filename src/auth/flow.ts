@@ -16,6 +16,7 @@ import { readCookie, cookieHeader } from "../lib/cookies.js";
 import { randomToken, safeEqual, seal, unseal } from "../lib/crypto.js";
 import { isAllowedRedirectUri, parseList } from "../lib/hosts.js";
 import { escapeHtml, htmlPage } from "../lib/html.js";
+import { homePage, PRIVACY_PAGE, TERMS_PAGE } from "../pages.js";
 import { buildAuthUrl, exchangeCode, fetchUserInfo, type TokenResponse } from "../google/oauth.js";
 
 export const AUTH_COOKIE = "__Host-gtasks_auth";
@@ -94,9 +95,11 @@ async function route(request: Request, env: AuthEnv, makeGoogle: (env: AuthEnv) 
     case "GET /health":
       return new Response("ok", { headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
     case "GET /":
-      return htmlPage(
-        `<h1>Google Tasks MCP server</h1><p>Add <code>${escapeHtml(new URL("/mcp", url).toString())}</code> as a custom connector in Claude.</p>`,
-      );
+      return htmlPage(homePage(new URL("/mcp", url).toString()));
+    case "GET /privacy":
+      return htmlPage(PRIVACY_PAGE);
+    case "GET /terms":
+      return htmlPage(TERMS_PAGE);
     default:
       return htmlPage("<h1>Not found</h1>", 404);
   }
