@@ -43,7 +43,7 @@ interface Fixture {
 }
 
 function fixture(
-  options: { parse?: () => Promise<AuthRequest>; grants?: { id: string }[][]; lookup?: () => Promise<never>; completeFails?: boolean } = {},
+  options: { parse?: () => Promise<AuthRequest>; grants?: { id: string }[][]; lookup?: () => Promise<never>; completeFails?: boolean; revokeFails?: string } = {},
 ): Fixture {
   const completed: unknown[] = [];
   const revoked: string[] = [];
@@ -76,6 +76,7 @@ function fixture(
       },
       revokeGrant: async (grantId: string, userId: string) => {
         assert.equal(userId, "owner");
+        if (options.revokeFails === grantId) throw new Error("KV delete failed");
         calls.push(`revoke:${grantId}`);
         revoked.push(grantId);
       },
@@ -307,6 +308,50 @@ test("GET /callback turns a Google failure into server_error for the client", as
   const location = new URL(res.headers.get("Location")!);
   assert.equal(location.searchParams.get("error"), "server_error");
   assert.equal(location.searchParams.get("state"), "client-state");
+});
+
+test("GET /callback refuses a sign-in without the Tasks permission and keeps the owner's grants", async () => {
+  const { env, completed, revoked } = fixture({ grants: [[{ id: "owner-grant" }]] });
+  const token = { access_token: "ga", expires_in: 3600, refresh_token: "grefresh", scope: "openid https://www.googleapis.com/auth/userinfo.email" };
+  const handler = createAuthHandler(() => google({ exchangeCode: async () => token }));
+  const { state, cookie } = await startGoogle(handler, env);
+
+  const res = await handler.fetch(callback(cookie, `code=gcode&state=${state}`), env);
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /tick the Google Tasks permission/);
+  assert.match(res.headers.get("Set-Cookie")!, /Max-Age=0/);
+  assert.equal(completed.length, 0);
+  assert.deepEqual(revoked, []);
+});
+
+test("GET /callback accepts a sign-in whose scopes include Tasks", async () => {
+  const { env, completed } = fixture();
+  const token = { access_token: "ga", expires_in: 3600, refresh_token: "grefresh", scope: "openid https://www.googleapis.com/auth/tasks" };
+  const handler = createAuthHandler(() => google({ exchangeCode: async () => token }));
+  const { state, cookie } = await startGoogle(handler, env);
+
+  assert.equal((await handler.fetch(callback(cookie, `code=gcode&state=${state}`), env)).status, 302);
+  assert.equal(completed.length, 1);
+});
+
+test("GET /callback finishes the sign-in when an earlier grant can't be revoked", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { env, revoked } = fixture({ grants: [[{ id: "old-1" }, { id: "old-2" }]], revokeFails: "old-1" });
+  const handler = createAuthHandler(() => google());
+  const { state, cookie } = await startGoogle(handler, env);
+
+  const res = await handler.fetch(callback(cookie, `code=gcode&state=${state}`), env);
+  assert.equal(res.headers.get("Location"), `${CLAUDE_CALLBACK}?code=issued&state=client-state`);
+  assert.deepEqual(revoked, ["old-2"], "the other grants are still revoked");
+});
+
+test("an error sent to the client names the issuer", async () => {
+  const { env } = fixture({ parse: async () => authRequest({ issuer: BASE }) });
+  const handler = createAuthHandler(() => google());
+  const { nonce, cookie } = await startConsent(handler, env);
+
+  const res = await handler.fetch(decide(cookie, nonce, "deny"), env);
+  assert.equal(new URL(res.headers.get("Location")!).searchParams.get("iss"), BASE);
 });
 
 test("GET /callback without a refresh token asks to remove the app at Google", async () => {

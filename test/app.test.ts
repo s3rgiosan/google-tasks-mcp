@@ -4,7 +4,7 @@ import { createApp, providerOptions, type AppEnv } from "../src/app.ts";
 
 const handlers = { api: { fetch: async () => new Response("api") }, auth: { fetch: async () => new Response("auth") } };
 
-test("providerOptions routes /mcp to the API handler and turns on CIMD and S256-only scopes", () => {
+test("providerOptions routes /mcp to the API handler and turns on CIMD, without plain PKCE", () => {
   const options = providerOptions(true, handlers);
   assert.equal(options.apiRoute, "/mcp");
   assert.equal(options.apiHandler, handlers.api);
@@ -14,6 +14,7 @@ test("providerOptions routes /mcp to the API handler and turns on CIMD and S256-
   assert.equal(options.clientIdMetadataDocumentEnabled, true);
   assert.deepEqual(options.scopesSupported, ["tasks"]);
   assert.equal(options.clientRegistrationEndpoint, "/register");
+  assert.notEqual((options as { allowPlainPKCE?: boolean }).allowPlainPKCE, true);
   assert.equal("clientRegistrationEndpoint" in providerOptions(false, handlers), false);
 });
 

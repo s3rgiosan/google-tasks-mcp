@@ -38,6 +38,12 @@ async function handle(request: Request, env: McpEnv, ctx: ExecutionContext, make
   // Stateless: no standalone SSE stream, so GET gets 405 as the spec allows.
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
 
+  // The Google request budget is per tool call, so one POST may hold only one message.
+  const body = await request.clone().text();
+  if (body.trimStart().startsWith("[")) {
+    return Response.json({ jsonrpc: "2.0", error: { code: -32600, message: "Batch requests are not supported" }, id: null }, { status: 400 });
+  }
+
   const server = makeServer(props as UserProps, env);
   // No session IDs: each POST is a complete JSON-RPC exchange with a JSON response.
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { guard, isDcrEnabled, type GuardDeps, type GuardEnv } from "../src/guard.ts";
+import { guard, isDcrEnabled, rateLimitClient, type GuardDeps, type GuardEnv } from "../src/guard.ts";
 
 const passed = (_forwarded?: Request) => Promise.resolve(new Response("passed"));
 
@@ -63,8 +63,8 @@ test("guard answers 404 for paths that only start with /mcp", async () => {
   }
 });
 
-test("guard rate limits /authorize, /token and /register per client IP and path", async () => {
-  for (const path of ["/authorize", "/token", "/register"]) {
+test("guard rate limits /authorize, /callback, /token and /register per client IP and path", async () => {
+  for (const path of ["/authorize", "/callback", "/token", "/register"]) {
     const e = env(false);
     const res = await guard(req(path, { "CF-Connecting-IP": "203.0.113.7" }), e, passed);
     assert.equal(res.status, 429, path);
@@ -77,12 +77,29 @@ test("guard lets a rate-limited path through while under the limit", async () =>
   assert.equal(await (await guard(req("/token"), env(true), passed)).text(), "passed");
 });
 
-test("guard does not rate limit /mcp or /callback", async () => {
-  for (const path of ["/mcp", "/callback"]) {
-    const e = env(false);
-    assert.equal(await (await guard(req(path), e, passed)).text(), "passed", path);
-    assert.deepEqual(e.keys, []);
-  }
+test("guard does not rate limit /mcp", async () => {
+  const e = env(false);
+  assert.equal(await (await guard(req("/mcp"), e, passed)).text(), "passed");
+  assert.deepEqual(e.keys, []);
+});
+
+test("guard counts an IPv6 client by its /64 network", async () => {
+  const e = env();
+  for (const ip of ["2001:db8:1:2::1", "2001:db8:1:2:ffff:0:0:9"]) await guard(req("/token", { "CF-Connecting-IP": ip }), e, passed);
+  assert.deepEqual(e.keys, ["2001:db8:1:2::/64 /token", "2001:db8:1:2::/64 /token"]);
+});
+
+test("rateLimitClient keeps IPv4 and normalizes IPv6 networks", () => {
+  const cases: [string, string][] = [
+    ["203.0.113.7", "203.0.113.7"],
+    ["unknown", "unknown"],
+    ["2001:db8::1", "2001:db8:0:0::/64"],
+    ["2001:0DB8:0000:0000:0000:0000:0000:0001", "2001:db8:0:0::/64"],
+    ["2001:db8:0:1::", "2001:db8:0:1::/64"],
+    ["::1", "0:0:0:0::/64"],
+    ["::ffff:203.0.113.7", "::ffff:203.0.113.7"],
+  ];
+  for (const [ip, expected] of cases) assert.equal(rateLimitClient(ip), expected, ip);
 });
 
 test("guard lets a registration through when every redirect URI is allowed", async () => {

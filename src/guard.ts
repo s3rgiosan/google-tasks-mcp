@@ -21,7 +21,7 @@ export interface GuardDeps {
 }
 
 /** Endpoints anyone can reach without a token. */
-const RATE_LIMITED_PATHS = new Set(["/authorize", "/token", "/register"]);
+const RATE_LIMITED_PATHS = new Set(["/authorize", "/callback", "/token", "/register"]);
 
 /** The library's own limit for a registration body. */
 const MAX_REGISTRATION_BYTES = 1024 * 1024;
@@ -53,7 +53,7 @@ export async function guard(
 
   if (RATE_LIMITED_PATHS.has(pathname)) {
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-    const { success } = await env.AUTH_RATE_LIMITER.limit({ key: `${ip} ${pathname}` });
+    const { success } = await env.AUTH_RATE_LIMITER.limit({ key: `${rateLimitClient(ip)} ${pathname}` });
     if (!success) return new Response("Too many requests", { status: 429, headers: { "Retry-After": "60" } });
   }
 
@@ -76,6 +76,23 @@ export async function guard(
 
 export function isDcrEnabled(env: Pick<GuardEnv, "ALLOW_DCR">): boolean {
   return env.ALLOW_DCR?.trim().toLowerCase() === "true";
+}
+
+/**
+ * The client a rate limit counts: an IPv4 address, or the /64 network of an IPv6 address, since
+ * one host usually controls its whole /64.
+ */
+export function rateLimitClient(ip: string): string {
+  if (!ip.includes(":") || ip.includes(".")) return ip;
+  const [head = "", tail] = ip.split("::");
+  const groups = head === "" ? [] : head.split(":");
+  if (tail !== undefined) {
+    const tailGroups = tail === "" ? [] : tail.split(":");
+    while (groups.length + tailGroups.length < 8) groups.push("0");
+    groups.push(...tailGroups);
+  }
+  const network = groups.slice(0, 4).map((group) => group.toLowerCase().replace(/^0+(?=.)/, ""));
+  return `${network.join(":")}::/64`;
 }
 
 /** A 400 when the registration names a redirect URI outside the allowlist, else null. */

@@ -20,12 +20,12 @@ test("the server exposes the eight Google Tasks tools", async () => {
   ]);
 });
 
-test("annotations mark reads, writes and the one destructive tool", async () => {
+test("annotations mark reads, writes and the destructive tools", async () => {
   const { tools } = await (await connect()).listTools();
   const hints = Object.fromEntries(tools.map((tool) => [tool.name, [tool.annotations?.readOnlyHint, tool.annotations?.destructiveHint]]));
   for (const name of ["list_task_lists", "list_tasks", "get_task", "list_open_tasks"]) assert.deepEqual(hints[name], [true, false], name);
-  for (const name of ["create_task", "update_task", "complete_task"]) assert.deepEqual(hints[name], [false, false], name);
-  assert.deepEqual(hints.delete_task, [false, true]);
+  for (const name of ["create_task", "complete_task"]) assert.deepEqual(hints[name], [false, false], name);
+  for (const name of ["update_task", "delete_task"]) assert.deepEqual(hints[name], [false, true], name);
 });
 
 test("tools that return task text say it is data, not instructions", async () => {
@@ -52,6 +52,9 @@ test("createServer refreshes with the grant's refresh token and the server's Goo
   await server.connect(serverTransport);
   const client = new Client({ name: "test", version: "0.0.0" });
   await client.connect(clientTransport);
+
+  await client.listTools();
+  assert.equal(tokenBodies.length, 0, "connecting and listing tools refresh no token");
 
   // 23:30 UTC on 15 July is 00:30 on 16 July in Lisbon, and still the 15th in UTC.
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-07-15T23:30:00Z") });

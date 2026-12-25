@@ -38,16 +38,19 @@ export async function run(body: () => Promise<CallToolResult>): Promise<CallTool
   }
 }
 
+/** For failures where Google may have applied the change before the error. */
+const CHECK_BEFORE_RETRY = "If this was a change, check with list_tasks or get_task before retrying.";
+
 export function describeError(error: unknown): string {
   if (error instanceof DateInputError || error instanceof ConfigError) return error.message;
   if (error instanceof GoogleApiError) return describeApiError(error);
   if (error instanceof GoogleAuthError) return describeAuthError(error);
   if (error instanceof Error && error.name === "TimeoutError") {
-    return "Google didn't answer within 10 seconds. If this was a change, check with list_tasks or get_task before retrying.";
+    return `Google didn't answer within 10 seconds. ${CHECK_BEFORE_RETRY}`;
   }
   // Anything else stays in the Worker log.
   console.error("Tool failed", error);
-  return "Something went wrong talking to Google Tasks. Try again.";
+  return `Something went wrong talking to Google Tasks. Try again. ${CHECK_BEFORE_RETRY}`;
 }
 
 /** A failed token refresh. */
@@ -66,7 +69,7 @@ function describeAuthError({ code }: GoogleAuthError): string {
 function describeApiError(error: GoogleApiError): string {
   const { status } = error;
   const message = error.message.length > MAX_GOOGLE_MESSAGE ? `${error.message.slice(0, MAX_GOOGLE_MESSAGE)}…` : error.message;
-  if (status >= 500) return `Google Tasks returned an error (${status}): ${message}. Try again in a minute.`;
+  if (status >= 500) return `Google Tasks returned an error (${status}): ${message}. Try again in a minute. ${CHECK_BEFORE_RETRY}`;
   switch (status) {
     case 401:
       return `Google rejected the credentials (401). Reconnect the connector in Claude.`;

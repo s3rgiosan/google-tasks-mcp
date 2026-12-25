@@ -17,11 +17,13 @@ import { randomToken, safeEqual, seal, unseal } from "../lib/crypto.js";
 import { isAllowedRedirectUri, parseList } from "../lib/hosts.js";
 import { escapeHtml, htmlPage } from "../lib/html.js";
 import { homePage, PRIVACY_PAGE, TERMS_PAGE } from "../pages.js";
-import { buildAuthUrl, exchangeCode, fetchUserInfo, type TokenResponse } from "../google/oauth.js";
+import { buildAuthUrl, exchangeCode, fetchUserInfo, hasTasksScope, type TokenResponse } from "../google/oauth.js";
 
 export const AUTH_COOKIE = "__Host-gtasks_auth";
 const COOKIE_PURPOSE = "authorize";
 const FLOW_TTL_SECONDS = 600;
+/** Pages without side effects, which also answer HEAD. */
+const PUBLIC_PAGES = new Set(["/", "/privacy", "/terms", "/health"]);
 const CLEAR_COOKIE = cookieHeader(AUTH_COOKIE, "", 0);
 /**
  * The one user's ID in the library. The library puts it in plaintext in authorization codes,
@@ -85,6 +87,10 @@ export function createAuthHandler(makeGoogle: (env: AuthEnv) => GoogleSignIn = d
 
 async function route(request: Request, env: AuthEnv, makeGoogle: (env: AuthEnv) => GoogleSignIn): Promise<Response> {
   const url = new URL(request.url);
+  if (request.method === "HEAD" && PUBLIC_PAGES.has(url.pathname)) {
+    const response = await route(new Request(request, { method: "GET" }), env, makeGoogle);
+    return new Response(null, response);
+  }
   switch (`${request.method} ${url.pathname}`) {
     case "GET /authorize":
       return showConsent(request, env);
@@ -234,7 +240,16 @@ async function handleCallback(request: Request, env: AuthEnv, google: GoogleSign
       });
     }
 
-    // Listed first and revoked after, so a failure in between leaves the owner's old grant working.
+    // Checked before anything is stored or revoked, so the owner's earlier grant keeps working.
+    if (!hasTasksScope(token)) {
+      return htmlPage(
+        "<h1>Google Tasks access not granted</h1><p>Start the connection again from Claude, and tick the Google Tasks permission on Google's screen.</p>",
+        400,
+        { "Set-Cookie": CLEAR_COOKIE },
+      );
+    }
+
+    // Listed first and revoked after, so a failure to list leaves the owner's old grant working.
     const earlierGrants = await listGrantIds(env, USER_ID);
     const props: UserProps = { email: email.trim().toLowerCase(), googleRefreshToken: token.refresh_token };
     const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
@@ -244,7 +259,7 @@ async function handleCallback(request: Request, env: AuthEnv, google: GoogleSign
       scope: state.authRequest.scope.filter((scope) => scope === "tasks"),
       props,
     });
-    for (const id of earlierGrants) await env.OAUTH_PROVIDER.revokeGrant(id, USER_ID);
+    await revokeGrants(env, earlierGrants);
     return redirect(redirectTo, { "Set-Cookie": CLEAR_COOKIE });
   } catch (error) {
     console.error("Google sign-in failed", error instanceof Error ? error.name : typeof error);
@@ -273,6 +288,17 @@ async function listGrantIds(env: AuthEnv, userId: string): Promise<string[]> {
   return ids;
 }
 
+/** Revoke earlier grants. The new grant already works, so a failure is logged and the sign-in goes on. */
+async function revokeGrants(env: AuthEnv, ids: string[]): Promise<void> {
+  for (const id of ids) {
+    try {
+      await env.OAUTH_PROVIDER.revokeGrant(id, USER_ID);
+    } catch (error) {
+      console.error("Revoking an earlier grant failed", error instanceof Error ? error.name : typeof error);
+    }
+  }
+}
+
 async function readFlow(request: Request, env: AuthEnv, stage: FlowState["stage"]): Promise<FlowState | null> {
   const token = readCookie(request.headers.get("Cookie"), AUTH_COOKIE);
   if (!token) return null;
@@ -292,6 +318,7 @@ function clientError(authRequest: AuthRequest, code: string, description: string
   url.searchParams.set("error", code);
   url.searchParams.set("error_description", description);
   if (authRequest.state) url.searchParams.set("state", authRequest.state);
+  if (authRequest.issuer) url.searchParams.set("iss", authRequest.issuer);
   return redirect(url.toString(), { "Set-Cookie": CLEAR_COOKIE });
 }
 

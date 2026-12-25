@@ -35,3 +35,14 @@ test("the privacy page has the same text as PRIVACY.md", async () => {
   const fromMarkdown = markdown.replace(/^(#+|-) /gm, "").replace(/[`<>]/g, "");
   assert.equal(words(PRIVACY_PAGE.replace(/<[^>]+>/g, "")), words(fromMarkdown));
 });
+
+test("HEAD answers like GET, without a body, on the public pages only", async () => {
+  const head = (path: string) => handler.fetch(new Request(`https://worker.test${path}`, { method: "HEAD" }), {} as AuthEnv);
+  for (const path of ["/", "/privacy", "/terms", "/health"]) {
+    const res = await head(path);
+    assert.equal(res.status, 200, path);
+    assert.equal(res.headers.get("Content-Type"), (await get(path)).headers.get("Content-Type"), path);
+    assert.equal(await res.text(), "", path);
+  }
+  assert.equal((await head("/authorize")).status, 404);
+});

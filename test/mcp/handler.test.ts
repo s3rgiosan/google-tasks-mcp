@@ -79,3 +79,14 @@ test("each request closes its server in the background once", async () => {
   assert.equal(res.status, 200);
   assert.equal(waited, 1);
 });
+
+test("a JSON-RPC batch is refused before a server is made", async () => {
+  let made = 0;
+  const handler = createMcpHandler(() => (made++, emptyServer()));
+  const message = { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} };
+  const batch = new Request(rpc("tools/list"), { body: ` ${JSON.stringify([message, { ...message, id: 2 }])}` });
+  const res = await handler.fetch(batch, env, signedIn);
+  assert.equal(res.status, 400);
+  assert.equal(((await res.json()) as { error: { code: number } }).error.code, -32600);
+  assert.equal(made, 0);
+});

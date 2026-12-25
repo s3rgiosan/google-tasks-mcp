@@ -7,13 +7,16 @@ const AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const USERINFO_ENDPOINT = "https://openidconnect.googleapis.com/v1/userinfo";
 
+const TASKS_SCOPE = "https://www.googleapis.com/auth/tasks";
 /** `openid` and `email` identify the account; the Tasks scope is the only data access. */
-export const GOOGLE_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/tasks"];
+export const GOOGLE_SCOPES = ["openid", "email", TASKS_SCOPE];
 
 export interface TokenResponse {
   access_token: string;
   expires_in: number;
   refresh_token?: string;
+  /** The granted scopes, separated by spaces. */
+  scope?: string;
 }
 
 export interface ClientCredentials {
@@ -30,6 +33,14 @@ export class GoogleAuthError extends Error {
     super(message);
     this.name = "GoogleAuthError";
   }
+}
+
+/**
+ * Whether the user granted Google Tasks access, which is a separate checkbox on Google's consent
+ * screen. OAuth lets a server leave out `scope` when it granted everything requested.
+ */
+export function hasTasksScope(token: TokenResponse): boolean {
+  return token.scope === undefined || token.scope.split(" ").includes(TASKS_SCOPE);
 }
 
 export function buildAuthUrl(params: { clientId: string; redirectUri: string; state: string }): string {

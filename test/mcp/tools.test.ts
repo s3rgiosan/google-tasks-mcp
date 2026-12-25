@@ -109,6 +109,24 @@ test("update_task patches only the fields passed, and null clears the due date",
   assert.deepEqual(seen[0]!.body, { title: "B", due: null });
 });
 
+test("changes go to the list and task they name, with a date-only due date", async () => {
+  const seen = fakeGoogle((req) => (req.method === "DELETE" ? new Response(null, { status: 204 }) : json({ id: "t/1", title: "x", status: "needsAction" })));
+  const client = await connect();
+  const target = { task_id: "t/1", list_id: "L1" };
+
+  await call(client, "update_task", { ...target, due_date: "2026-08-01" });
+  await call(client, "complete_task", target);
+  await call(client, "delete_task", target);
+  await call(client, "create_task", { title: "x", list_id: "L1" });
+
+  const path = "/tasks/v1/lists/L1/tasks/t%2F1";
+  assert.deepEqual(
+    seen.map((r) => `${r.method} ${r.url.pathname}`),
+    [`PATCH ${path}`, `PATCH ${path}`, `GET ${path}`, `DELETE ${path}`, "POST /tasks/v1/lists/L1/tasks"],
+  );
+  assert.deepEqual(seen[0]!.body, { due: "2026-08-01T00:00:00.000Z" });
+});
+
 test("update_task with nothing to change is an error and calls nothing", async () => {
   const seen = fakeGoogle(() => json({}));
 
@@ -152,7 +170,7 @@ test("errors become messages that tell Claude what to do", async (t) => {
     [403, JSON.stringify({ error: { message: "Forbidden" } }), /Permission denied \(403\)/],
     [404, JSON.stringify({ error: { message: "Not found" } }), /list_tasks or list_task_lists/],
     [429, JSON.stringify({ error: { message: "Rate Limit Exceeded" } }), /Try again in a minute/],
-    [502, "<html>upstream page</html>", /^Google Tasks returned an error \(502\): HTTP 502\. Try again in a minute\.$/],
+    [502, "<html>upstream page</html>", /^Google Tasks returned an error \(502\): HTTP 502\. Try again in a minute\. If this was a change, check with list_tasks or get_task before retrying\.$/],
   ];
   for (const [status, body, expected] of cases) {
     fakeGoogle(() => new Response(body, { status }));
@@ -173,6 +191,7 @@ test("an unexpected error doesn't leak its message", async (t) => {
   const { text, isError } = await call(await connect(), "get_task", { task_id: "t1" });
   assert.equal(isError, true);
   assert.doesNotMatch(text, /secret/);
+  assert.match(text, /check with list_tasks or get_task before retrying/);
 });
 
 test("list_open_tasks merges every list, sorts by due date, and flags overdue in Lisbon time", async () => {
