@@ -1,0 +1,13 @@
+# Copy to .dev.vars for `npm run dev`. .dev.vars is gitignored.
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-client-secret
+ALLOWED_EMAIL=you@example.com
+# 32+ random characters, e.g. `openssl rand -base64 32`
+SESSION_SECRET=replace-with-32-or-more-random-characters
+# `npm run test:security` registers clients. wrangler.jsonc leaves this off.
+ALLOW_DCR=true
+# Optional: let local tools such as MCP Inspector connect.
+# ALLOWED_REDIRECT_URIS=https://claude.ai/api/mcp/auth_callback,loopback
+# ALLOWED_ORIGINS=https://claude.ai,https://claude.com,loopback
+# Optional: registrations accepted per UTC day (20 in wrangler.jsonc). Raise it if repeated `npm run test:security` runs hit the cap.
+# REGISTRATIONS_PER_DAY=100
