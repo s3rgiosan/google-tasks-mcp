@@ -1,7 +1,6 @@
 /**
- * Security checks against a running Worker: `npm run dev` locally, or the deployed URL.
- *
- *   BASE_URL=https://gtasks-mcp.<subdomain>.workers.dev npm run test:security
+ * Security checks against a running Worker: `npm run dev`, or the Worker at BASE_URL. The suite
+ * registers clients, so that Worker needs ALLOW_DCR "true" (locally, in .dev.vars).
  *
  * The OAuth endpoints allow 10 requests a minute per IP, and one run makes 5 requests to
  * /authorize before the last test. That last test sends more until /authorize answers 429, and

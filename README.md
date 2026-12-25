@@ -31,29 +31,29 @@ Tools default to the main list (`@default`). Due dates are date-only, a Google T
 ```
 Claude ──MCP (Streamable HTTP, OAuth 2.1)──▶ Worker ──Google access token──▶ Google Tasks API
                                                │
-                                               └── Workers KV: encrypted grants, registered clients
+                                               └── Workers KV: encrypted grants, DCR clients
 ```
 
-- `@cloudflare/workers-oauth-provider` makes the Worker an OAuth 2.1 server: metadata, `/token`, `/register` (DCR) and Client ID Metadata Documents. `/mcp` needs a bearer token.
-- `/authorize` shows a consent page. Approve goes to Google; `/callback` checks the verified Google email against `ALLOWED_EMAIL`, revokes earlier grants, and stores the Google refresh token in the grant's encrypted props. The token never reaches Claude.
+- `@cloudflare/workers-oauth-provider` makes the Worker an OAuth 2.1 server: metadata, `/token`, Client ID Metadata Documents, and `/register` (DCR) when `ALLOW_DCR` is on. `/mcp` needs a bearer token.
+- `/authorize` shows a consent page. Approve goes to Google; `/callback` checks the verified Google email against `ALLOWED_EMAIL` and that Google Tasks access was granted, revokes earlier grants, and stores the Google refresh token in the grant's encrypted props. The token never reaches Claude.
 - Flow state between those steps sits in one sealed cookie (AES-GCM, key from `SESSION_SECRET`), bound to the browser. `/authorize` writes nothing to KV.
-- `/mcp` is stateless: each POST serves one JSON-RPC exchange. The Google access token refreshes on the first Google call in the request, so `initialize` and `tools/list` do not refresh.
+- `/mcp` is stateless: each POST serves one JSON-RPC exchange. The Google access token refreshes on the first Google call in the request, so `initialize` and `tools/list` do not refresh. JSON-RPC batches get 400.
 
 ## Security
 
 - PKCE S256 required from every client. The library alone requires it only from public clients.
 - Redirect URI: exactly Claude's callback URL (`ALLOWED_REDIRECT_URIS`). Loopback only through `.dev.vars`, for local tools.
 - `/mcp` refuses a browser `Origin` outside `ALLOWED_ORIGINS`; no `Origin` passes (Claude calls from its servers). Other `/mcp*` paths: 404.
-- `/authorize`, `/token`, `/register`: 10 requests a minute per IP and path (`AUTH_RATE_LIMITER`).
+- `/authorize`, `/callback`, `/token`, `/register`: 10 requests a minute per client and path (`AUTH_RATE_LIMITER`). A client is an IPv4 address or an IPv6 /64.
 - Google calls: 10 s timeout, redirects refused, so the bearer token never follows one.
 - Errors: Google's JSON error message or `HTTP <status>`, never a raw body. Anything unexpected gives a generic message; detail stays in the Worker log.
 - The consent page shows the client name, the raw client ID and the full redirect URI.
 - HTML pages: escaped output, CSP `default-src 'none'`, `X-Frame-Options: DENY`, `no-store`.
 
-- DCR (`/register`) is on only when `ALLOW_DCR` is `"true"`. Any other value, or none, leaves it off.
-- `/register` refuses a body over 1 MiB with 413, and any redirect URI outside `ALLOWED_REDIRECT_URIS` with 400.
+- DCR (`/register`) is on only when `ALLOW_DCR` is `"true"`. Any other value, or none, leaves it off, and `/register` returns 404. `wrangler.jsonc` ships `"false"`: Claude does not need it.
+- With DCR on, `/register` refuses a body over 1 MiB with 413, and any redirect URI outside `ALLOWED_REDIRECT_URIS` with 400.
 - A Durable Object (`RegistrationBudget`) caps accepted registrations per UTC day at `REGISTRATIONS_PER_DAY` (20). Past the cap, `/register` returns 429 until 00:00 UTC.
-- With DCR off, clients use Client ID Metadata Documents. The library fetches them on each use and does not store them in KV.
+- With DCR off, clients use Client ID Metadata Documents. The library fetches them, can cache them for up to 7 days as their `Cache-Control` allows, and does not store them in KV.
 
 Why the cap: each registration is a KV write, and the Free plan allows 1,000 KV writes a day. A registration flood stops at 20 KV writes a day.
 
@@ -62,7 +62,7 @@ Why the cap: each registration is a KV write, and the Free plan allows 1,000 KV 
 ```bash
 npm run dev            # local server on :8788 (needs .dev.vars)
 npm run check          # typecheck + unit tests
-npm run test:security  # against npm run dev, or BASE_URL=<worker URL>; wait 60 s between runs
+npm run test:security  # against npm run dev, with ALLOW_DCR=true in .dev.vars; wait 60 s between runs
 npm run deploy
 ```
 
